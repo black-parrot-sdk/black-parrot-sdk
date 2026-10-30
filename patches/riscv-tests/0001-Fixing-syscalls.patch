@@ -1,6 +1,6 @@
-From 52eb42d59db486577eca4366f43a850c58fe14c8 Mon Sep 17 00:00:00 2001
-From: Dan Ruelas-Petrisko <petrisko@cs.washington.edu>
-Date: Sun, 8 Feb 2026 07:49:34 -0800
+From 3661a1c5e2c55734cec19811267fddaa7df24402 Mon Sep 17 00:00:00 2001
+From: Dan Ruelas-Petrisko <petrisko.bsg@gmail.com>
+Date: Thu, 29 Oct 2026 21:48:08 -0700
 Subject: [PATCH 1/2] Fixing syscalls
 
 ---
@@ -11,14 +11,7 @@ diff --git a/benchmarks/common/syscalls.c b/benchmarks/common/syscalls.c
 index 2a2a8f3..cef3a20 100644
 --- a/benchmarks/common/syscalls.c
 +++ b/benchmarks/common/syscalls.c
-@@ -2,44 +2,63 @@
- 
- #include <stdint.h>
- #include <string.h>
- #include <stdarg.h>
- #include <stdio.h>
- #include <limits.h>
- #include <sys/signal.h>
+@@ -9,6 +9,7 @@
  #include "util.h"
  
  #define SYS_write 64
@@ -26,10 +19,7 @@ index 2a2a8f3..cef3a20 100644
  #define HTIF_DEV_CONSOLE 1
  #define HTIF_CONSOLE_CMD_PUTC 1
  
- #undef strcmp
- 
- volatile uint64_t tohost __attribute__ ((section (".tohost")));
- volatile uint64_t fromhost __attribute__ ((section (".tohost")));
+@@ -19,20 +20,38 @@ volatile uint64_t fromhost __attribute__ ((section (".tohost")));
  
  static uintptr_t syscall(uintptr_t which, uint64_t arg0, uint64_t arg1, uint64_t arg2)
  {
@@ -81,21 +71,7 @@ index 2a2a8f3..cef3a20 100644
  }
  
  #define NUM_COUNTERS 2
- static uintptr_t counters[NUM_COUNTERS];
- static char* counter_names[NUM_COUNTERS];
- 
- void setStats(int enable)
- {
-   int i = 0;
- #define READ_CTR(name) do { \
-@@ -50,22 +69,24 @@ void setStats(int enable)
-   } while (0)
- 
-   READ_CTR(mcycle);
-   READ_CTR(minstret);
- 
- #undef READ_CTR
- }
+@@ -57,8 +76,10 @@ void setStats(int enable)
  
  void __attribute__((noreturn)) tohost_exit(uintptr_t code)
  {
@@ -108,13 +84,6 @@ index 2a2a8f3..cef3a20 100644
  }
  
  uintptr_t __attribute__((weak)) handle_trap(uintptr_t cause, uintptr_t epc, uintptr_t regs[32])
- {
-   tohost_exit(1337);
- }
- 
- void exit(int code)
- {
-   tohost_exit(code);
 -- 
-2.18.4
+2.52.0
 
