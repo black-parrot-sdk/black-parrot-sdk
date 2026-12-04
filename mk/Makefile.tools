@@ -33,7 +33,7 @@ $(eval $(call bsg_tgt_build_submodule,gnulinux,$(BP_GNU_DIR),$(BP_TOUCH_DIR),,$(
 	@$(eval EXTRA_CONFIGURE_FLAGS := $(GNU_CONFIGURE_FLAGS))
 	@$(eval EXTRA_CONFIGURE_FLAGS += --enable-linux)
 	@$(eval export ENABLED_LANGUAGES := "c,c++,fortran")
-	@$(eval export NEWLIB_TARGET_FLAGS := --enable-newlib-global-atexit)
+	@$(eval export NEWLIB_TARGET_FLAGS_EXTRA := --enable-newlib-global-atexit)
 	@$(call bsg_fn_default_configure,$(@D),$<,$(BP_INSTALL_DIR),$(EXTRA_CONFIGURE_FLAGS))
 	@+$(MAKE) -C $(@D) linux
 	@+$(MAKE) -C $(@D) install
@@ -43,8 +43,9 @@ $(eval $(call bsg_tgt_build_submodule,gnudramfs,$(BP_GNU_DIR),$(BP_TOUCH_DIR),$(
 %/.gnudramfs_build:
 	@$(eval EXTRA_CONFIGURE_FLAGS := $(GNU_CONFIGURE_FLAGS))
 	@$(eval EXTRA_CONFIGURE_FLAGS += --disable-linux)
+	@$(eval export BINUTILS_TARGET_FLAGS_EXTRA := --disable-gprofng)
 	@$(eval export ENABLED_LANGUAGES := "c,c++,fortran")
-	@$(eval export NEWLIB_TARGET_FLAGS := --enable-newlib-global-atexit)
+	@$(eval export NEWLIB_TARGET_FLAGS_EXTRA := --enable-newlib-global-atexit)
 	@$(call bsg_fn_default_configure,$(@D),$<,$(BP_INSTALL_DIR),$(EXTRA_CONFIGURE_FLAGS))
 	@+$(MAKE) -C $(@D) newlib
 	@+$(MAKE) -C $(@D) install
