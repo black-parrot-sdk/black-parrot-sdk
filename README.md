@@ -1,5 +1,5 @@
 ![BlackParrot Logo](docs/bp_logo.png)
-# BlackParrot SDK: Bare-Metal and OS Development Kits for the BlackParrot RISC-V Multicore [![License](https://img.shields.io/badge/License-BSD%203--Clause-blue.svg)](https://opensource.org/licenses/BSD-3-Clause) [![Gitlab CI](https://gitlab.com/bespoke-silicon-group/black-parrot-sdk/badges/master/pipeline.svg)](https://gitlab.com/bespoke-silicon-group/black-parrot-sdk/pipelines) [![Contributers](https://img.shields.io/github/contributors/black-parrot-sdk/black-parrot-sdk.svg?style=flat)]()
+# BlackParrot SDK: Bare-Metal and OS Development Kits for the BlackParrot RISC-V Multicore [![License](https://img.shields.io/badge/License-BSD%203--Clause-blue.svg)](https://opensource.org/licenses/BSD-3-Clause) [![CI](https://github.com/black-parrot-sdk/black-parrot-sdk/actions/workflows/ci.yml/badge.svg?branch=master)](https://github.com/black-parrot-sdk/black-parrot-sdk/actions/workflows/ci.yml?query=branch%3Amaster) [![Contributers](https://img.shields.io/github/contributors/black-parrot-sdk/black-parrot-sdk.svg?style=flat)]()
 
 The BlackParrot SDK is a collection of tools and example benchmark suites to demonstrate how to
 develop for [BlackParrot](https://github.com/black-parrot/black-parrot) which implements a standard RV64IMAFDCB + MSU ISA and so is
@@ -46,29 +46,24 @@ Following is an example of these targets for building [Dromajo](https://github.c
 
 
     +---black-parrot-sdk
-        |---.gitlab-ci.common.yml # [x] YAML macros
-        |---.gitlab-ci.yml        # [r] CI pipelines for building images
-        |---Makefile              # [r] toplevel targets to run
-        |---Makefile.common       # [x] macros, not often modified by users
-        |---Makefile.env          # [w] black-parrot-sdk settings
+        |---.github
+            |---workflows
+                |---ci.yml          # [r] GitHub Actions: images, tool builds, program builds, simulations
+        |---Makefile                # [r] toplevel targets to run
+        |---Makefile.common         # [x] macros, not often modified by users
+        |---Makefile.env            # [w] black-parrot-sdk settings
         |---mk
-            |---Makefile.tools              # [r] specific tool build targets
-            |---Makefile.sdk                # [r] specific tool build targets
-            |---Makefile.prog               # [r] specific tool build targets
+            |---Makefile.tools      # [r] specific tool build targets
+            |---Makefile.prog       # [r] specific program build targets
         |---docker
-            |---Dockerfile.centos7          # [r] Dockerfile for centos7
-            |---Dockerfile.ubuntu24.04      # [r] Dockerfile for ubuntu24.04
-            |---entrypoint.centos7.sh       # [x] entrypoint wrapper for centos7
-            |---entrypoint.ubuntu24.04.sh   # [x] entrypoint wrapper for ubuntu24.04
-            |---Makefile                    # [r] targets to create and run docker containers
-            |---requirements.txt            # [r] python requirements for docker image
+            |---Dockerfile.ubuntu26.04  # [r] CI image for Ubuntu 26.04
+            |---Dockerfile.rhel10       # [r] CI image for RHEL 10 (AlmaLinux)
+            |---Makefile                # [r] targets to build and run the images
+            |---requirements.txt        # [r] python requirements for the images
         |---ci
-           |---common
-              |---run-ci.sh                 # [r] wrapper script to run ci script on GitLab
-              |---functions.sh              # [x] helper functions for bash scripts
-           |---run-local.sh            # [w] wrapper script to run ci script locally
-           |---functions.sh            # [w] helper functions for this repo
-           |---smoke-simlist.sh        # [w] test that programs can be simulated
+            |---ci.mk               # [r] CI targets: smoke.<tool>, sim.<suite>
+            |---sim.sh              # [x] runs a program list on Dromajo or Spike
+            |---<suite>.list        # [w] programs each simulation suite runs
 
 
 ## Important Flags
@@ -85,17 +80,16 @@ Additionally, if you have a different versions of Unix utilities you may find it
 
 ## Docker Containerization
 
-We provide Dockerfiles in docker/ to (mostly) match our internal build environments.
+We provide Dockerfiles in docker/ for the platforms CI builds on (Ubuntu 26.04 and RHEL 10).
 For performance, it is best to run natively if possible.
 However, these are considered "self-documenting" examples of how to build these environments from scratch.
-We also play clever tricks to allow users to mount the current repo in the image so that permissions are passed through.
+The repo is mounted at its own path and the container runs as your uid/gid, so files it creates are yours.
 
 
-    # Set the appropriate flags for your docker environment:
-    #   DOCKER_PLATFORM: OS for the base image (e.g. ubuntu24.04, ...)
-    #   USE_LOCAL_CREDENTIALS: whether to create the docker volume with your local uid/gid
-    make -C docker docker-image; # creates a black-parrot-sdk docker image
-    make -C docker docker-run;   # mounts black-parrot-sdk as a docker container
+    make -C docker build PLATFORM=ubuntu26.04;         # builds the image locally
+    make -C docker pull PLATFORM=ubuntu26.04;          # or pulls the one CI publishes
+    make -C docker shell PLATFORM=ubuntu26.04;         # interactive shell in the image
+    make -C docker run CMD="make tools_lite";          # runs one command in the image
 
 
 ## Adding a test
@@ -208,10 +202,9 @@ Issue categories we appreciate:
 We will gratefully accept PRs for:
   - Tool version bumps
   - New OS support through Dockerfiles (along with necessary Makefile changes)
-  - GitLab CI enhancements
+  - CI enhancements
 
-## GitLab CI Packaging
+## CI Packaging
 
-We provide packaged releases of these tools on [GitLab](https://gitlab.com/bespoke-silicon-group/black-parrot-sdk/-/packages).
-These releases are highly experimental and there is no guarantee they will work on your machine, especially if there are OS differences.
-
+Each CI run on GitHub Actions publishes its builds as run artifacts: `tools-<platform>` (host tools for each image) and `riscv` (the RISC-V programs).
+These packages are highly experimental and there is no guarantee they will work on your machine, especially if there are OS differences.

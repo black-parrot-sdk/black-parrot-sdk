@@ -14,5 +14,8 @@ riscv.ld
 *.dromajo.trace
 *.spike.trace
 *.riscv
-.gitlab-ci-local/
+# CI package tarballs
+tools-*.tar.gz
+install-*.tar.gz
+riscv*.tar.gz
 signature.txt

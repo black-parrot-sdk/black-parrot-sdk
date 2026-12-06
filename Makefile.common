@@ -142,7 +142,10 @@ $(checkout_tag):
 			printf "submodules skipped: %s\n" $$$$skip_submodules; \
 			printf "submodules updating: %s\n" $$$$good_submodules; \
 			printf "%s\n" "$$$$good_submodules" | while read -r s; do \
-    			git -C $(src_dir) submodule update --init --recursive "$$$$s"; \
+    			for try in 1 2 3; do \
+    				git -C $(src_dir) submodule update --init --recursive --depth 1 "$$$$s" && break; \
+    				[ $$$$try = 3 ] && exit 1; echo "retrying $$$$s"; sleep 30; \
+    			done; \
 			done; \
 		fi; \
 	fi

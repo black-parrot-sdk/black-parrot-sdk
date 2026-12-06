@@ -1,6 +1,7 @@
-orderedmultidict
-wheel
-setuptools>=58
-setuptools-rust
-markupsafe
-pyyaml
+# Exact pins, kept current by Dependabot (.github/dependabot.yml) so each
+# update arrives as a PR that rebuilds and tests the images.
+# riscv-dv's run.py
+pyyaml==6.0.4
+# riscv-arch pip-installs riscof and its tools into the venv
+setuptools==84.2.1
+wheel==0.48.0
