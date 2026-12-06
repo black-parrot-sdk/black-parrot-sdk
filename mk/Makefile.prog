@@ -9,13 +9,16 @@ $(eval $(call bsg_tgt_build_submodule,bedrock,$(BP_BEDROCK_DIR),$(BP_RISCV_TOUCH
 	@$(MKDIR) -p $(PROG_DIR)
 	@$(CP) $</roms/*.bin $</roms/*.addr $</roms/*.mem $(PROG_DIR)
 
+# `clean` and the build targets run as separate makes throughout: in one
+# make under -j they run concurrently and clean deletes what the build makes
 $(eval $(call bsg_tgt_build_submodule,bootrom,$(BP_BOOTROM_DIR),$(BP_RISCV_TOUCH_DIR),$(BP_PATCH_DIR),$(BP_WORK_DIR)))
 %/.bootrom_build: | build.bedrock
 	@$(eval export CROSS_COMPILE=riscv64-unknown-elf-)
 	@$(eval export WITH_MARCH=$(PLATFORM_MARCH))
 	@$(eval export WITH_MABI=$(PLATFORM_MABI))
 	@$(eval export BP_SDK_UCODE_DIR=$(BP_RISCV_DIR)/bedrock)
-	@+$(MAKE) -C $< clean all
+	@+$(MAKE) -C $< clean
+	@+$(MAKE) -C $< all
 	@$(eval SUITE_DIR=$(subst .,,$(subst _build,,$(@F))))
 	@$(eval PROG_DIR=$(BP_RISCV_DIR)/$(SUITE_DIR))
 	@$(MKDIR) -p $(PROG_DIR)
@@ -39,7 +42,8 @@ $(eval $(call bsg_tgt_build_submodule,bp-demos,$(BP_DEMOS_DIR),$(BP_RISCV_TOUCH_
 	@$(eval export CROSS_COMPILE=$(PLATFORM_TRIPLE)-)
 	@$(eval export WITH_MARCH=$(PLATFORM_MARCH))
 	@$(eval export WITH_MABI=$(PLATFORM_MABI))
-	@+$(MAKE) -C $< clean all
+	@+$(MAKE) -C $< clean
+	@+$(MAKE) -C $< all
 	@$(eval SUITE_DIR=$(subst .,,$(subst _build,,$(@F))))
 	@$(eval PROG_DIR=$(BP_RISCV_DIR)/$(SUITE_DIR))
 	$(MKDIR) -p $(PROG_DIR)
@@ -52,7 +56,8 @@ $(eval $(call bsg_tgt_build_submodule,bp-tests,$(BP_TESTS_DIR),$(BP_RISCV_TOUCH_
 	@$(eval export CROSS_COMPILE=$(PLATFORM_TRIPLE)-)
 	@$(eval export WITH_MARCH=$(PLATFORM_MARCH))
 	@$(eval export WITH_MABI=$(PLATFORM_MABI))
-	@+$(MAKE) -C $< clean all
+	@+$(MAKE) -C $< clean
+	@+$(MAKE) -C $< all
 	@$(eval SUITE_DIR=$(subst .,,$(subst _build,,$(@F))))
 	@$(eval PROG_DIR=$(BP_RISCV_DIR)/$(SUITE_DIR))
 	@$(MKDIR) -p $(PROG_DIR)
@@ -192,9 +197,15 @@ $(eval $(call bsg_tgt_build_submodule,linux,$(BP_LINUX_DIR),$(BP_RISCV_TOUCH_DIR
 	@$(eval PROG_DIR=$(BP_RISCV_DIR)/$(SUITE_DIR))
 	@$(eval export WITH_SHELL ?= $(BP_LINUX_DIR)/scripts/test_shutdown.sh)
 	@$(eval export MEM_SIZE ?= 64)
-	@+$(MAKE) -C $< OPENSBI_NCPUS=1 clean_opensbi linux-1.riscv
-	@+$(MAKE) -C $< OPENSBI_NCPUS=2 clean_opensbi linux-2.riscv
-	@+$(MAKE) -C $< OPENSBI_NCPUS=4 clean_opensbi linux-4.riscv
+	@# CMake 4 rejects cmake_minimum_required < 3.5, which some buildroot
+	@# host packages (hiredis) still declare
+	@$(eval export CMAKE_POLICY_VERSION_MINIMUM=3.5)
+	@+$(MAKE) -C $< OPENSBI_NCPUS=1 clean_opensbi
+	@+$(MAKE) -C $< OPENSBI_NCPUS=1 linux-1.riscv
+	@+$(MAKE) -C $< OPENSBI_NCPUS=2 clean_opensbi
+	@+$(MAKE) -C $< OPENSBI_NCPUS=2 linux-2.riscv
+	@+$(MAKE) -C $< OPENSBI_NCPUS=4 clean_opensbi
+	@+$(MAKE) -C $< OPENSBI_NCPUS=4 linux-4.riscv
 	@$(eval SUITE_DIR=$(subst .,,$(subst _build,,$(@F))))
 	@$(eval PROG_DIR=$(BP_RISCV_DIR)/$(SUITE_DIR))
 	@$(MKDIR) -p $(PROG_DIR)
