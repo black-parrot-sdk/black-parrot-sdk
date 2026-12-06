@@ -150,9 +150,31 @@ $(eval $(call bsg_tgt_build_submodule,riscv-arch,$(BP_RISCV_ARCH_DIR),$(BP_RISCV
 	@$(FIND) $</work/riscof -name "*-01.signature" -exec $(CP) {} $(PROG_DIR) \;
 
 $(eval $(call bsg_tgt_build_submodule,riscv-dv,$(BP_RISCV_DV_DIR),$(BP_RISCV_TOUCH_DIR),$(BP_PATCH_DIR),$(BP_WORK_DIR)))
+# riscv-dv's generator is a UVM testbench, compiled with Verilator. It needs
+# Verilator features that only riscv-dv's Verilator branch has, so build the
+# Verilator and UVM that riscv-dv's own CI uses: their repos and commits are
+# read from its workflows, so they move with riscv-dv bumps.
+riscv_dv_wf    = $(BP_RISCV_DV_DIR)/.github/workflows/$(1)
+riscv_dv_pin   = $(shell sed -n 's/^ *$(2): *//p' $(call riscv_dv_wf,$(1)) | head -n1)
+riscv_dv_repo  = $(shell grep -o 'git clone https://github.com/[^ ]*$(2)' $(call riscv_dv_wf,$(1)) | head -n1 | cut -d' ' -f3)
 %/.riscv-dv_build:
 	@$(eval SUITE_DIR=$(subst .,,$(subst _build,,$(@F))))
 	@$(eval PROG_DIR=$(BP_RISCV_DIR)/$(SUITE_DIR))
+	@$(eval VL_REPO := $(call riscv_dv_repo,build-verilator.yml,verilator))
+	@$(eval VL_REV := $(call riscv_dv_pin,build-verilator.yml,TOOL_VERSION))
+	@$(eval UVM_REPO := $(call riscv_dv_repo,run-tests.yml,uvm-verilator))
+	@$(eval UVM_REV := $(call riscv_dv_pin,run-tests.yml,UVM_VERSION))
+	@echo "riscv-dv generator: Verilator $(VL_REPO)@$(VL_REV), UVM $(UVM_REPO)@$(UVM_REV)"
+	@test -n "$(VL_REPO)" -a -n "$(VL_REV)" -a -n "$(UVM_REPO)" -a -n "$(UVM_REV)"
+	git clone -q --filter=blob:none $(VL_REPO) $(@D)/verilator-src
+	git -C $(@D)/verilator-src checkout -q $(VL_REV)
+	cd $(@D)/verilator-src && autoconf && ./configure -q --prefix=$(@D)/verilator
+	+$(MAKE) -C $(@D)/verilator-src -s
+	+$(MAKE) -C $(@D)/verilator-src -s install
+	git clone -q --filter=blob:none $(UVM_REPO) $(@D)/uvm
+	git -C $(@D)/uvm checkout -q $(UVM_REV)
+	@$(eval export PATH:=$(@D)/verilator/bin:$(PATH))
+	@$(eval export UVM_HOME=$(@D)/uvm)
 	@$(eval export PYTHON=$(PYTHON))
 	@$(eval export RISCV_GCC=$(PLATFORM_TRIPLE)-gcc)
 	@$(eval export RISCV_OBJCOPY=$(PLATFORM_TRIPLE)-objcopy)

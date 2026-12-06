@@ -1,10 +1,24 @@
+From 4607113330bf8a38476407ce9f488e626b196fc6 Mon Sep 17 00:00:00 2001
 From: Dan Petrisko <petrisko@cs.washington.edu>
+Date: Sun, 6 Dec 2026 07:31:04 +0000
+Subject: [PATCH 2/5] Modifying Core Setting
+
 ---
+ target/rv64gc/riscv_core_setting.sv | 11 +++++++----
+ 1 file changed, 7 insertions(+), 4 deletions(-)
+
 diff --git a/target/rv64gc/riscv_core_setting.sv b/target/rv64gc/riscv_core_setting.sv
 index 376b90f..acf8aa8 100644
 --- a/target/rv64gc/riscv_core_setting.sv
 +++ b/target/rv64gc/riscv_core_setting.sv
-@@ -31,9 +31,12 @@ riscv_instr_name_t unsupported_instr[];
+@@ -24,45 +24,48 @@ parameter int XLEN = 64;
+ parameter satp_mode_t SATP_MODE = SV39;
+ 
+ // Supported Privileged mode
+ privileged_mode_t supported_privileged_mode[] = {USER_MODE, SUPERVISOR_MODE, MACHINE_MODE};
+ 
+ // Unsupported instructions
+ riscv_instr_name_t unsupported_instr[];
  
  // ISA supported by the processor
  riscv_instr_group_t supported_isa[$] = {RV32I, RV32M, RV64I, RV64M, RV32C, RV64C, RV32A, RV64A,
@@ -19,7 +33,12 @@ index 376b90f..acf8aa8 100644
  
  // The number of interrupt vectors to be generated, only used if VECTORED interrupt mode is
  // supported
-@@ -46,7 +49,7 @@ bit support_pmp = 0;
+ int max_interrupt_vector_num = 16;
+ 
+ // Physical memory protection support
+ bit support_pmp = 0;
+ 
+ // Enhanced physical memory protection support
  bit support_epmp = 0;
  
  // Debug mode support
@@ -28,7 +47,8 @@ index 376b90f..acf8aa8 100644
  
  // Support delegate trap to user mode
  bit support_umode_trap = 0;
-@@ -55,7 +58,7 @@ bit support_umode_trap = 0;
+ 
+ // Support sfence.vma instruction
  bit support_sfence = 1;
  
  // Support unaligned load/store
@@ -37,3 +57,10 @@ index 376b90f..acf8aa8 100644
  
  // GPR setting
  parameter int NUM_FLOAT_GPR = 32;
+ parameter int NUM_GPR = 32;
+ parameter int NUM_VEC_GPR = 32;
+ 
+ // ----------------------------------------------------------------------------
+ // Vector extension configuration
+ // ----------------------------------------------------------------------------
+ 

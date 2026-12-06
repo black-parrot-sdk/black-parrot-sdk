@@ -1,21 +1,21 @@
-From 160101ba37f5e6a80b5ca6fea64d6af7e8300fe9 Mon Sep 17 00:00:00 2001
+From a918ded204419c2ccc3939adc5b1c0d71987ee8d Mon Sep 17 00:00:00 2001
 From: Dan Ruelas-Petrisko <petrisko@cs.washington.edu>
 Date: Sun, 13 Jul 2025 10:40:28 -0700
-Subject: [PATCH] Adding BlackParrot
+Subject: [PATCH 1/5] Adding BlackParrot
 
 ---
- Makefile                     | 37 ++++++++++++++++++++++++++++++++++++
- src/riscv_asm_program_gen.sv |  9 +++++++--
+ Makefile                     | 52 ++++++++++++++++++++++++++++++++++++
+ src/riscv_asm_program_gen.sv |  9 +++++--
  src/riscv_instr_pkg.sv       |  2 +-
- 3 files changed, 45 insertions(+), 3 deletions(-)
+ 3 files changed, 60 insertions(+), 3 deletions(-)
  create mode 100644 Makefile
 
 diff --git a/Makefile b/Makefile
 new file mode 100644
-index 0000000..a13b63b
+index 0000000..42a40eb
 --- /dev/null
 +++ b/Makefile
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,52 @@
 +
 +RISCVDV_TEST_LIST = \
 +   riscv_arithmetic_basic_test \
@@ -45,16 +45,31 @@ index 0000000..a13b63b
 +   #riscv_csr_test \
 +   #riscv_page_table_exception_test \
 +
++# The generator is a UVM testbench, compiled once with Verilator (UVM_HOME is
++# chipsalliance/uvm-verilator) and then run for each test; tests generate in
++# parallel under make -j. Each program takes a few minutes to generate, so the
++# default is one per test (<test>_0.riscv).
++SIMULATOR ?= verilator
++ITERATIONS ?= 1
++# riscv-dv kills a generator run after 360 s by default, which slower or busy
++# machines exceed
++GEN_TIMEOUT ?= 3600
++RUN_PY = $(PYTHON) run.py --target=rv64gc --simulator $(SIMULATOR) -o out/
++
 +all: $(addprefix generate., $(RISCVDV_TEST_LIST))
 +
-+generate.%:
-+	$(PYTHON) run.py --target=rv64gc --steps gen,gcc_compile --simulator vcs --iterations 20 --batch_size 5 -o out/ --gcc_opts="$(RISCV_GCC_OPTS)"  -tn $*
++out/.compiled:
++	$(RUN_PY) --co
++	touch $@
++
++generate.%: out/.compiled
++	$(RUN_PY) --so --steps gen,gcc_compile --iterations $(ITERATIONS) --gen_timeout $(GEN_TIMEOUT) --gcc_opts="$(RISCV_GCC_OPTS)" -tn $*
 +
 +clean:
 +	rm -rf out*
 +	rm -rf ucli*
 diff --git a/src/riscv_asm_program_gen.sv b/src/riscv_asm_program_gen.sv
-index 4c96924..c121e5b 100644
+index ed3be75..addf5d9 100644
 --- a/src/riscv_asm_program_gen.sv
 +++ b/src/riscv_asm_program_gen.sv
 @@ -336,22 +336,27 @@ class riscv_asm_program_gen extends uvm_object;
@@ -88,10 +103,10 @@ index 4c96924..c121e5b 100644
      end
    endfunction
 diff --git a/src/riscv_instr_pkg.sv b/src/riscv_instr_pkg.sv
-index 9620766..e3f0338 100644
+index df29cfe..d59a90a 100644
 --- a/src/riscv_instr_pkg.sv
 +++ b/src/riscv_instr_pkg.sv
-@@ -1373,21 +1373,21 @@ package riscv_instr_pkg;
+@@ -1397,21 +1397,21 @@ package riscv_instr_pkg;
    // Push general purpose register to stack, this is needed before trap handling
    function automatic void push_gpr_to_kernel_stack(privileged_reg_t status,
                                                     privileged_reg_t scratch,
@@ -114,6 +129,3 @@ index 9620766..e3f0338 100644
      if((status == MSTATUS) && (SATP_MODE != BARE)) begin
        // We temporarily use tp to check mstatus to avoid changing other GPR.
        // (The value of sp has been pushed to the kernel stack, so can be recovered later)
--- 
-2.18.4
-
