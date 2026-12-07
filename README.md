@@ -52,7 +52,8 @@ When a component's commit or patches change, its patched files are reset and pat
     +---black-parrot-sdk
         |---.github
             |---workflows
-                |---ci.yml          # [r] GitHub Actions: images, tool builds, program builds, simulations
+                |---ci.yml          # [r] GitHub Actions: images, tool builds, program builds, simulations, canary
+                |---bump.yml        # [r] weekly submodule bump PRs
         |---Makefile                # [r] settings and every build target
         |---patches
             |---<submodule>         # [w] patches applied to each submodule (nested directories for nested submodules)
@@ -62,8 +63,9 @@ When a component's commit or patches change, its patched files are reset and pat
             |---Makefile                # [r] targets to build and run the images
             |---requirements.txt        # [r] python requirements for the images
         |---ci
-            |---ci.mk               # [r] CI targets: smoke.<tool>, sim.<suite>
+            |---ci.mk               # [r] CI targets: smoke.<tool>, sim.<suite>, bump.<submodule>, versions, canary
             |---sim.sh              # [x] runs a program list on Dromajo or Spike
+            |---bump.sh             # [x] moves a submodule to its newest release or branch head
             |---<suite>.list        # [w] programs each simulation suite runs
 
 
@@ -211,3 +213,18 @@ These packages are highly experimental and there is no guarantee they will work 
 
 CI caches each tool's build, keyed on its submodule commit, its patches, the build makefiles and the image's Dockerfile, so a run only rebuilds the tools whose inputs changed (and every tool at least monthly).
 To force a full rebuild, run the CI workflow manually with `rebuild_tools` checked.
+
+CI also runs a BlackParrot canary (`make canary`): it builds BlackParrot master with Verilator and Dromajo cosimulation against the SDK and runs a few programs (`CANARY_PROGS` in ci/ci.mk).
+BlackParrot's own tools come from the latest [black-parrot-tools](https://github.com/black-parrot/black-parrot-tools) release, and the canary runs in that repo's image.
+
+## Version Bumps
+
+Every Monday, the Bump submodules workflow runs `make bump.<submodule>` for each submodule and opens a PR (branch `bump/<submodule>`) for each one that moved; CI on that PR checks it.
+- riscv-gnu-toolchain, wolfssl and lwip follow their release tags (`tags.<submodule>` in ci/ci.mk).
+- The other upstream repos, which don't tag releases, follow their branch head.
+- The BlackParrot repos (bedrock, bp-tests, ...) follow master.
+
+A bump never moves a submodule backwards.
+`make versions` prints what each submodule is pinned to.
+CI doesn't build some submodules (`UNTESTED` in ci/ci.mk: SPEC, Zephyr, Yocto, wolfssl, lwip), so their bump PRs say so and need a manual check.
+Set the repository variable `BUMP_AUTOMERGE=true` to auto-merge the others once `ci-ok` passes.

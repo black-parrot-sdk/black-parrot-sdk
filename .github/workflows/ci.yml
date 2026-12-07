@@ -3,6 +3,7 @@ name: CI
 # Ported from .gitlab-ci.yml / .gitlab-ci.local.yml:
 #   build-image -> build-tools (build + smoke test) -> package-tools
 #     -> build-riscv -> package-riscv -> sim (run the programs on Dromajo/Spike)
+#                                     -> canary (BlackParrot against this SDK)
 # Tools build once per platform in docker/ (Dockerfile.<platform>). RISC-V
 # programs don't depend on the host, so they build once, with the first
 # platform's tools, and every platform's simulators run them.
@@ -350,11 +351,56 @@ jobs:
           path: work/smoke
           retention-days: 7
 
+  # Builds BlackParrot with Dromajo cosimulation against this SDK and runs a
+  # few of its programs (make canary). BlackParrot's own tools come from the
+  # latest black-parrot-tools release and run in that repo's image, the
+  # environment they're built for.
+  canary:
+    needs: [package-tools, package-riscv]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ubuntu26.04, rhel10]
+    env:
+      IMAGE: ghcr.io/black-parrot/black-parrot-tools:${{ matrix.platform }}
+      PLATFORM: ${{ matrix.platform }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: tools-${{ matrix.platform }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: riscv
+
+      - name: Download black-parrot-tools
+        run: |
+          gh release download --repo black-parrot/black-parrot-tools \
+            --pattern "tools-$PLATFORM.tar.gz" --output bp-tools.tar.gz
+          gh release view --repo black-parrot/black-parrot-tools --json tagName -q \
+            '"black-parrot-tools release: " + .tagName' | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Unpack
+        run: |
+          mkdir -p install riscv work/bp-tools
+          tar -C install -xzf "tools-$PLATFORM.tar.gz"
+          tar -C riscv -xzf riscv.tar.gz
+          tar -C work/bp-tools -xzf bp-tools.tar.gz
+
+      - name: Build BlackParrot and run the canary programs
+        run: |
+          make -C docker run PLATFORM="$PLATFORM" IMAGE="$IMAGE" CMD="make canary"
+
   # The one check branch protection requires: passes only if every job above
   # passed, so the required check doesn't change when the matrices do
   ci-ok:
     if: always()
-    needs: [lint-workflows, build-image, build-tools, package-tools, build-riscv, package-riscv, sim]
+    needs: [lint-workflows, build-image, build-tools, package-tools, build-riscv, package-riscv, sim, canary]
     runs-on: ubuntu-latest
     steps:
       - name: Check job results
