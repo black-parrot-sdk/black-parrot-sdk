@@ -1,0 +1,24 @@
+# macOS (Homebrew) counterpart of the Dockerfiles: everything the tools need to
+# build natively. Install with `brew bundle --file docker/Brewfile`, then build
+# with `gmake` (Apple's make is too old). The Makefile puts GNU sed, bison and
+# flex first on the search path and points GCC at GMP, MPFR, MPC and isl.
+
+brew "make"
+brew "autoconf"
+brew "automake"
+brew "cmake"
+brew "dtc"
+# riscv-gnu-toolchain (its README's macOS list)
+brew "gawk"
+brew "gnu-sed"
+brew "gmp"
+brew "mpfr"
+brew "libmpc"
+brew "isl"
+brew "zstd"
+brew "expat"
+brew "texinfo"
+brew "flock"
+brew "bison"
+brew "flex"
+brew "m4"

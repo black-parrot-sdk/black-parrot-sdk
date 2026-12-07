@@ -6,6 +6,11 @@
 ## bumping a submodule or editing a patch rebuilds it. Patches are applied in
 ## place, in the submodule checkouts (see `prepare` below).
 
+# Apple's /usr/bin/make is GNU make 3.81; Homebrew's make installs as gmake
+ifeq ($(filter 4.% 5.%,$(MAKE_VERSION)),)
+$(error GNU make 4 or newer is required (this is $(MAKE_VERSION)); on macOS, run gmake)
+endif
+
 SHELL         := /bin/bash
 .SHELLFLAGS   := -eo pipefail -c
 .DEFAULT_GOAL := help
@@ -70,7 +75,25 @@ export PATH := $(BP_BIN_DIR):$(PATH)
 
 PYTHON     ?= $(if $(shell command -v python3),python3,python)
 SHA1       := $(if $(shell command -v sha1sum),sha1sum,shasum)
+
+ifeq ($(shell uname -s),Darwin)
+# Linker flags for release builds (Apple's linker has its own spelling)
+LINK_STRIP ?= -Wl,-dead_strip
+
+# macOS: dependencies come from docker/Brewfile. The GNU toolchain's build
+# needs GNU sed, and GCC doesn't look for Homebrew's GMP, MPFR, MPC and isl on
+# its own. glibc can't build on macOS's case-insensitive file system, so
+# gnulinux is Linux-only.
+HOMEBREW_PREFIX ?= $(shell brew --prefix 2>/dev/null)
+ifneq ($(HOMEBREW_PREFIX),)
+brew_opt := $(HOMEBREW_PREFIX)/opt
+export PATH := $(brew_opt)/gnu-sed/libexec/gnubin:$(brew_opt)/bison/bin:$(brew_opt)/flex/bin:$(PATH)
+export GCC_EXTRA_CONFIGURE_FLAGS ?= --with-gmp=$(brew_opt)/gmp --with-mpfr=$(brew_opt)/mpfr \
+	--with-mpc=$(brew_opt)/libmpc --with-isl=$(brew_opt)/isl
+endif
+else
 LINK_STRIP ?= -s -Wl,--gc-sections
+endif
 
 ##########################################################
 ## Components

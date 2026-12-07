@@ -1,0 +1,131 @@
+name: macOS
+
+# Native macOS (Apple Silicon) builds of the host tools with Homebrew
+# dependencies, plus the same smoke tests Linux CI runs, packaged as
+# tools-macos-arm64. Best effort: this workflow is not part of ci-ok, so a
+# macOS failure shows on the PR but doesn't block merging, and a release then
+# ships without the macOS package. gnulinux is Linux-only (glibc doesn't build
+# on macOS's case-insensitive file system). The RISC-V programs don't depend
+# on the host, so Linux CI's riscv package serves macOS too.
+#
+# macOS can't run in Docker, so these jobs run on the runner itself.
+
+on:
+  push:
+    branches: [master, main, 'ci_*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      rebuild_tools:
+        description: Rebuild the tools instead of using cached builds
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        tool: [dromajo, spike, gnudramfs]
+    env:
+      TOOL: ${{ matrix.tool }}
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+      # Don't leave this repo's token in git config: make clones submodules
+      # from other repos, and sending the token there can get a 401
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Same scheme as ci.yml, with the Brewfile in place of the Dockerfile
+      - name: Compute cache key
+        id: key
+        run: |
+          case $TOOL in
+            dromajo)   srcs=(dromajo patches/dromajo) ;;
+            spike)     srcs=(riscv-isa-sim patches/riscv-isa-sim) ;;
+            gnudramfs) srcs=(riscv-gnu-toolchain patches/riscv-gnu-toolchain libgloss-dramfs libperch) ;;
+            *)         echo "::error::no cache inputs listed for $TOOL"; exit 1 ;;
+          esac
+          hash=$(git ls-tree -r HEAD -- "${srcs[@]}" Makefile docker/Brewfile | shasum -a 256 | cut -c1-16)
+          echo "key=tools-macos-arm64-$TOOL-$(date -u +%Y%m)-$hash" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached build
+        id: cache
+        if: inputs.rebuild_tools != true
+        uses: actions/cache/restore@v6
+        with:
+          path: install-${{ matrix.tool }}.tar.gz
+          key: ${{ steps.key.outputs.key }}
+
+      - name: Unpack cached build
+        if: steps.cache.outputs.cache-hit == 'true'
+        run: mkdir install && tar -C install -xzf "install-$TOOL.tar.gz"
+
+      # Same steps as the README's macOS section: docker/Brewfile, then gmake
+      - name: Install dependencies
+        run: brew bundle --file docker/Brewfile
+
+      - name: Build ${{ matrix.tool }}
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: gmake -j"$(sysctl -n hw.ncpu)" "build.$TOOL"
+
+      - name: Smoke test ${{ matrix.tool }}
+        run: gmake "smoke.$TOOL"
+
+      - name: Pack installation
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: tar -C install --exclude=./touchfiles -czf "install-$TOOL.tar.gz" .
+
+      - name: Save build to cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: install-${{ matrix.tool }}.tar.gz
+          key: ${{ steps.key.outputs.key }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: install-macos-arm64-${{ matrix.tool }}
+          path: install-${{ matrix.tool }}.tar.gz
+          retention-days: 7
+
+  # Merges the per-tool installs into tools-macos-arm64, which release.yml
+  # attaches to the release when this workflow passes
+  package:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: install-macos-arm64-*
+          merge-multiple: true
+
+      - name: Merge installations
+        run: |
+          mkdir install
+          for t in install-*.tar.gz; do tar -C install -xzf "$t"; done
+          tar -C install -czf tools-macos-arm64.tar.gz .
+
+      - uses: actions/upload-artifact@v7
+        id: upload
+        with:
+          name: tools-macos-arm64
+          path: tools-macos-arm64.tar.gz
+          retention-days: 30
+
+      - name: Link the package
+        env:
+          URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          echo "- **macos-arm64**: [tools-macos-arm64]($URL)" >> "$GITHUB_STEP_SUMMARY"
