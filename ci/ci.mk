@@ -14,11 +14,13 @@ SMOKE_TOOLS := dromajo spike gnudramfs gnulinux
 
 .PHONY: $(addprefix smoke.,$(SMOKE_TOOLS))
 
+# The help text is captured first: dromajo --help exits 1, and under the
+# Makefile's pipefail a pipe into grep -q would fail on that (or on SIGPIPE)
 smoke.dromajo: ## checks that dromajo runs
-	$(BP_BIN_DIR)/dromajo --help 2>&1 | grep -qi usage
+	help=$$($(BP_BIN_DIR)/dromajo --help 2>&1 || true); grep -qi usage <<< "$$help"
 
 smoke.spike: ## checks that spike runs
-	$(BP_BIN_DIR)/spike --help 2>&1 | grep -qi usage
+	help=$$($(BP_BIN_DIR)/spike --help 2>&1 || true); grep -qi usage <<< "$$help"
 
 # Compile and link against newlib, PanicRoom (libgloss-dramfs) and libperch
 smoke.gnudramfs: ## compiles and links a bare-metal program

@@ -115,7 +115,7 @@ jobs:
       - uses: actions/checkout@v7
 
       # A tool's build depends only on its sources (submodule commits and
-      # patches), the build makefiles and the image's Dockerfile, so its packed
+      # patches), the Makefile and the image's Dockerfile, so its packed
       # install is cached under a hash of those (gitlinks and blob ids from
       # git ls-tree). The month is in the key too, so every tool still
       # rebuilds at least monthly against the current base image.
@@ -129,9 +129,8 @@ jobs:
             gnulinux)  srcs=(riscv-gnu-toolchain patches/riscv-gnu-toolchain) ;;
             *)         echo "::error::no cache inputs listed for $TOOL"; exit 1 ;;
           esac
-          hash=$(git ls-tree -r HEAD -- "${srcs[@]}" Makefile Makefile.common Makefile.env \
-            mk/Makefile.tools "docker/Dockerfile.$PLATFORM" docker/requirements.txt \
-            | sha256sum | cut -c1-16)
+          hash=$(git ls-tree -r HEAD -- "${srcs[@]}" Makefile \
+            "docker/Dockerfile.$PLATFORM" docker/requirements.txt | sha256sum | cut -c1-16)
           echo "key=tools-$PLATFORM-$TOOL-$(date -u +%Y%m)-$hash" >> "$GITHUB_OUTPUT"
 
       - name: Restore cached build
@@ -156,7 +155,7 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           make -C docker run PLATFORM="$PLATFORM" IMAGE="$IMAGE" \
-            CMD="make checkout && make -j$(nproc) build.$TOOL"
+            CMD="make -j$(nproc) build.$TOOL"
 
       # Runs on cached builds too: checks the tool still works in this image
       - name: Smoke test ${{ matrix.tool }}
@@ -252,7 +251,7 @@ jobs:
       - name: Build ${{ matrix.prog }}
         run: |
           make -C docker run PLATFORM="$RISCV_PLATFORM" IMAGE="$IMAGE" \
-            CMD="make checkout && make -j$(nproc) build.$PROG"
+            CMD="make -j$(nproc) build.$PROG"
 
       - name: Pack programs
         run: tar -C riscv --exclude=./touchfiles -czf "riscv-$PROG.tar.gz" .
