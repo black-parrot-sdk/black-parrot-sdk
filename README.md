@@ -54,6 +54,10 @@ When a component's commit or patches change, its patched files are reset and pat
             |---workflows
                 |---ci.yml          # [r] GitHub Actions: images, tool builds, program builds, simulations, canary
                 |---bump.yml        # [r] weekly submodule bump PRs
+                |---release.yml     # [r] publishes each passing master commit as a release
+                |---alert.yml       # [r] opens/closes ci-alert issues for unattended failures
+                |---dependabot-automerge.yml  # [r] auto-merges safe Dependabot PRs
+            |---dependabot.yml      # [r] Dependabot: actions, base images, Python packages
         |---Makefile                # [r] settings and every build target
         |---patches
             |---<submodule>         # [w] patches applied to each submodule (nested directories for nested submodules)
@@ -209,7 +213,18 @@ We will gratefully accept PRs for:
 ## CI Packaging
 
 Each CI run on GitHub Actions publishes its builds as run artifacts: `tools-<platform>` (host tools for each image) and `riscv` (the RISC-V programs).
+Each master commit that passes CI is also published as a [release](https://github.com/black-parrot-sdk/black-parrot-sdk/releases) with the same packages.
+The newest complete release is always at `https://github.com/black-parrot-sdk/black-parrot-sdk/releases/latest/download/<package>.tar.gz`, for example:
+
+    mkdir -p install riscv
+    curl -L https://github.com/black-parrot-sdk/black-parrot-sdk/releases/latest/download/tools-ubuntu26.04.tar.gz | tar -C install -xz
+    curl -L https://github.com/black-parrot-sdk/black-parrot-sdk/releases/latest/download/riscv.tar.gz | tar -C riscv -xz
+
+Releases keep the newest 10 (plus Latest).
 These packages are highly experimental and there is no guarantee they will work on your machine, especially if there are OS differences.
+
+When a run nobody is watching fails, the Alert workflow opens an issue labeled `ci-alert`. That covers CI, Release and Bump submodules on master, and CI on a `bump/*` branch. The issue closes itself when the next run passes.
+Dependabot keeps the GitHub Actions versions, the images' base image digests and the pinned Python packages (docker/requirements.txt) current. Actions updates, digest updates and Python patch updates auto-merge once `ci-ok` passes.
 
 CI caches each tool's build, keyed on its submodule commit, its patches, the build makefiles and the image's Dockerfile, so a run only rebuilds the tools whose inputs changed (and every tool at least monthly).
 To force a full rebuild, run the CI workflow manually with `rebuild_tools` checked.
