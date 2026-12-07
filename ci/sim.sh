@@ -31,7 +31,9 @@ while read -r prog cores; do
         failed+=("$prog")
         continue
     fi
-    timeout "$timeout" "${cmd[@]}" > "$log" 2>&1
+    # stdin from /dev/null: dromajo reads stdin (its console), which would
+    # otherwise eat lines of the list this loop reads
+    timeout "$timeout" "${cmd[@]}" < /dev/null > "$log" 2>&1
     rc=$?
     if [ $rc -eq 0 ] && grep -q 'CORE.*FSH.*PASS' "$log" && ! grep -q 'CORE.*FSH.*FAIL' "$log"; then
         echo "PASS $prog ($cores cores)"

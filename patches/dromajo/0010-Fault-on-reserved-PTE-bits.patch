@@ -1,0 +1,20 @@
+From: BlackParrot SDK
+Subject: [PATCH] Fault on reserved PTE bits
+
+Sv39/Sv48 PTE bits 63:54 are reserved without Svnapot and Svpbmt, and a
+PTE with any of them set must raise a page fault (privileged spec,
+12.3.2 step 3). bp-tests/pte_reserved covers it.
+---
+--- a/src/riscv_cpu.cpp
++++ b/src/riscv_cpu.cpp
+@@ -415,6 +415,10 @@
+         if (!(pte & PTE_V_MASK))
+             return -1; /* invalid PTE */
+ 
++        /* Bits 63:54 are reserved (no Svnapot/Svpbmt) and must be zero */
++        if (pte_size_log2 == 3 && (pte >> 54))
++            return -1;
++
+         paddr = (pte >> 10) << PG_SHIFT;
+         xwr   = (pte >> 1) & 7;
+         if (xwr != 0) {
