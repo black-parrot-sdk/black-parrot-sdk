@@ -1,0 +1,35 @@
+# Keeps the CI plumbing current. Submodule versions are bumped by bump.yml instead.
+version: 2
+updates:
+  # Action versions (actions/checkout, docker/build-push-action, ...), one PR
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']
+
+  # Base image digests, so security updates to ubuntu:26.04 and almalinux:10
+  # arrive as PRs that rebuild and test the images. Moving to a new OS release
+  # (e.g. Ubuntu 28.04) is a platform change made by hand, so only digest
+  # updates are allowed here.
+  - package-ecosystem: docker
+    directory: /docker
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: '*'
+        update-types: ['version-update:semver-major', 'version-update:semver-minor', 'version-update:semver-patch']
+    groups:
+      base-images:
+        patterns: ['*']
+
+  # Python packages installed in the images, one PR
+  - package-ecosystem: pip
+    directory: /docker
+    schedule:
+      interval: weekly
+    groups:
+      python:
+        patterns: ['*']
