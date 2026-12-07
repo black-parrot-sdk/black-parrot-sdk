@@ -57,6 +57,7 @@ When a component's commit or patches change, its patched files are reset and pat
                 |---release.yml     # [r] publishes each passing master commit as a release
                 |---alert.yml       # [r] opens/closes ci-alert issues for unattended failures
                 |---dependabot-automerge.yml  # [r] auto-merges safe Dependabot PRs
+                |---macos.yml       # [r] best-effort native macOS tool builds
             |---dependabot.yml      # [r] Dependabot: actions, base images, Python packages
         |---Makefile                # [r] settings and every build target
         |---patches
@@ -66,6 +67,7 @@ When a component's commit or patches change, its patched files are reset and pat
             |---Dockerfile.rhel10       # [r] CI image for RHEL 10 (AlmaLinux)
             |---Makefile                # [r] targets to build and run the images
             |---requirements.txt        # [r] python requirements for the images
+            |---Brewfile                # [r] Homebrew packages for native macOS builds
         |---ci
             |---ci.mk               # [r] CI targets: smoke.<tool>, sim.<suite>, bump.<submodule>, versions, canary
             |---sim.sh              # [x] runs a program list on Dromajo or Spike
@@ -96,6 +98,20 @@ The repo is mounted at its own path and the container runs as your uid/gid, so f
     make -C docker pull PLATFORM=ubuntu26.04;          # or pulls the one CI publishes
     make -C docker shell PLATFORM=ubuntu26.04;         # interactive shell in the image
     make -C docker run CMD="make tools_lite";          # runs one command in the image
+
+
+## macOS (Homebrew)
+
+docker/Brewfile is the macOS counterpart of the Dockerfiles: it lists the Homebrew packages the tools need to build natively on macOS (Apple Silicon).
+On macOS, the Makefile puts GNU coreutils, sed, bison and flex first on the search path, and builds binutils against the system zlib (its bundled copy doesn't compile with the newer macOS SDKs).
+Use `gmake`, Homebrew's GNU make; Apple's make (3.81) is too old.
+Dromajo, Spike and the bare-metal toolchain (gnudramfs) build on macOS.
+The Linux toolchain (gnulinux) doesn't, because glibc can't build on macOS's case-insensitive file system.
+CI builds and smoke tests these on every PR (.github/workflows/macos.yml) as a best-effort check that doesn't block merging, and releases include a `tools-macos-arm64` package when it passes.
+The RISC-V programs don't depend on the host, so use the release's `riscv` package, or build them with the macOS toolchain.
+
+    brew bundle --file docker/Brewfile;              # installs the dependencies
+    gmake tools_lite;                                # builds dromajo and gnudramfs natively
 
 
 ## Adding a test

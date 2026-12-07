@@ -6,6 +6,11 @@
 ## bumping a submodule or editing a patch rebuilds it. Patches are applied in
 ## place, in the submodule checkouts (see `prepare` below).
 
+# Apple's /usr/bin/make is GNU make 3.81; Homebrew's make installs as gmake
+ifeq ($(filter 4.% 5.%,$(MAKE_VERSION)),)
+$(error GNU make 4 or newer is required (this is $(MAKE_VERSION)); on macOS, run gmake)
+endif
+
 SHELL         := /bin/bash
 .SHELLFLAGS   := -eo pipefail -c
 .DEFAULT_GOAL := help
@@ -70,7 +75,27 @@ export PATH := $(BP_BIN_DIR):$(PATH)
 
 PYTHON     ?= $(if $(shell command -v python3),python3,python)
 SHA1       := $(if $(shell command -v sha1sum),sha1sum,shasum)
+
+ifeq ($(shell uname -s),Darwin)
+# Linker flags for release builds (Apple's linker has its own spelling)
+LINK_STRIP ?= -Wl,-dead_strip
+
+# macOS: dependencies come from docker/Brewfile. The GNU toolchain's build
+# needs GNU sed, and libgloss-dramfs and libperch install with GNU install
+# (coreutils). GCC builds its own GMP, MPFR, MPC and isl (riscv-gnu-toolchain
+# downloads them when the host has none on its default paths). glibc can't
+# build on macOS's case-insensitive file system, so gnulinux is Linux-only.
+# The zlib bundled with binutils doesn't compile against the newer macOS SDKs'
+# stdio.h, so binutils uses the system's (GCC already does by default).
+BINUTILS_HOST_FLAGS := --with-system-zlib
+HOMEBREW_PREFIX ?= $(shell brew --prefix 2>/dev/null)
+ifneq ($(HOMEBREW_PREFIX),)
+brew_opt := $(HOMEBREW_PREFIX)/opt
+export PATH := $(brew_opt)/coreutils/libexec/gnubin:$(brew_opt)/gnu-sed/libexec/gnubin:$(brew_opt)/bison/bin:$(brew_opt)/flex/bin:$(PATH)
+endif
+else
 LINK_STRIP ?= -s -Wl,--gc-sections
+endif
 
 ##########################################################
 ## Components
@@ -359,7 +384,7 @@ _build.gnulinux _build.gnudramfs: export ENABLED_LANGUAGES := "c,c++,fortran"
 _build.gnulinux _build.gnudramfs: export NEWLIB_TARGET_FLAGS := --enable-newlib-global-atexit
 # binutils' gprofng profiler doesn't build against newer glibc, and nothing
 # here uses it
-_build.gnulinux _build.gnudramfs: export BINUTILS_TARGET_FLAGS_EXTRA := --disable-gprofng
+_build.gnulinux _build.gnudramfs: export BINUTILS_TARGET_FLAGS_EXTRA := --disable-gprofng $(BINUTILS_HOST_FLAGS)
 
 _build.gnulinux:
 	$(call configure,gnulinux,$(GNU_CONFIGURE_FLAGS) --enable-linux)

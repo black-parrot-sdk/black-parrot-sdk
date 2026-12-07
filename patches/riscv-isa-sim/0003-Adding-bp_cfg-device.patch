@@ -95,7 +95,7 @@ index 1232cc62..2eb58ff3 100644
 +  bool load(reg_t addr, size_t len, uint8_t* bytes) override;
 +  bool store(reg_t addr, size_t len, const uint8_t* bytes) override;
 +  void tick(reg_t rtc_ticks) override;
-+  size_t size() { return BP_CFG_SIZE; }
++  reg_t size() { return BP_CFG_SIZE; }
 + private:
 +  const simif_t* sim;
 +};
@@ -106,7 +106,7 @@ index 1232cc62..2eb58ff3 100644
    bool load(reg_t addr, size_t len, uint8_t* bytes) override;
    bool store(reg_t addr, size_t len, const uint8_t* bytes) override;
    void tick(reg_t rtc_ticks) override;
-   size_t size() { return HOST_SIZE; }
+   reg_t size() { return HOST_SIZE; }
   private:
    const simif_t* sim;
    std::ofstream sigfile;
