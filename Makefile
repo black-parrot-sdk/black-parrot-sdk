@@ -83,13 +83,15 @@ LINK_STRIP ?= -Wl,-dead_strip
 # macOS: dependencies come from docker/Brewfile. The GNU toolchain's build
 # needs GNU sed, and GCC doesn't look for Homebrew's GMP, MPFR, MPC and isl on
 # its own. glibc can't build on macOS's case-insensitive file system, so
-# gnulinux is Linux-only.
+# gnulinux is Linux-only. The zlib bundled with binutils and GCC doesn't
+# compile against the newer macOS SDKs' stdio.h, so use the system's.
+GNU_HOST_FLAGS := --with-system-zlib
 HOMEBREW_PREFIX ?= $(shell brew --prefix 2>/dev/null)
 ifneq ($(HOMEBREW_PREFIX),)
 brew_opt := $(HOMEBREW_PREFIX)/opt
 export PATH := $(brew_opt)/gnu-sed/libexec/gnubin:$(brew_opt)/bison/bin:$(brew_opt)/flex/bin:$(PATH)
 export GCC_EXTRA_CONFIGURE_FLAGS ?= --with-gmp=$(brew_opt)/gmp --with-mpfr=$(brew_opt)/mpfr \
-	--with-mpc=$(brew_opt)/libmpc --with-isl=$(brew_opt)/isl
+	--with-mpc=$(brew_opt)/libmpc --with-isl=$(brew_opt)/isl $(GNU_HOST_FLAGS)
 endif
 else
 LINK_STRIP ?= -s -Wl,--gc-sections
@@ -382,7 +384,7 @@ _build.gnulinux _build.gnudramfs: export ENABLED_LANGUAGES := "c,c++,fortran"
 _build.gnulinux _build.gnudramfs: export NEWLIB_TARGET_FLAGS := --enable-newlib-global-atexit
 # binutils' gprofng profiler doesn't build against newer glibc, and nothing
 # here uses it
-_build.gnulinux _build.gnudramfs: export BINUTILS_TARGET_FLAGS_EXTRA := --disable-gprofng
+_build.gnulinux _build.gnudramfs: export BINUTILS_TARGET_FLAGS_EXTRA := --disable-gprofng $(GNU_HOST_FLAGS)
 
 _build.gnulinux:
 	$(call configure,gnulinux,$(GNU_CONFIGURE_FLAGS) --enable-linux)

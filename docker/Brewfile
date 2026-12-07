@@ -8,6 +8,8 @@ brew "autoconf"
 brew "automake"
 brew "cmake"
 brew "dtc"
+# dromajo (its CMakeLists finds Homebrew's libelf on Apple)
+brew "libelf"
 # riscv-gnu-toolchain (its README's macOS list)
 brew "gawk"
 brew "gnu-sed"
