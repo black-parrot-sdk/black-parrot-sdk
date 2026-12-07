@@ -1,7 +1,7 @@
-From c18dba81988b5be9653a8e296de86a9199aaf07b Mon Sep 17 00:00:00 2001
+From cc064bfff2b5821d5c93e7039a0bbf7df9439c0f Mon Sep 17 00:00:00 2001
 From: Dan Petrisko <petrisko@cs.washington.edu>
 Date: Tue, 8 Apr 2025 22:43:51 -0700
-Subject: [PATCH] Adding rsub
+Subject: [PATCH 3/5] Adding rsub
 
 ---
  run.py | 44 ++++++++++++++++++++++----------------------
@@ -193,6 +193,3 @@ index 4097c9f..8703cb6 100644
                          cmd_list.append(cmd)
                      else:
                          logging.info(
--- 
-2.18.4
-

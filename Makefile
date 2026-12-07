@@ -34,7 +34,7 @@ prog: prog_lite
 
 prog_bsg: ## additional programs for BSG users
 prog_bsg: prog
-	# Requires access to Synopsys VCS
+	# Builds its own Verilator (slow)
 	@$(MAKE) -j1 build.riscv-dv
 	# Needs opam build
 	@$(MAKE) -j1 build.riscv-arch
@@ -47,3 +47,6 @@ prog_bsg: prog
 	# Requires patience
 	@$(MAKE) -j1 build.linux
 
+
+# CI targets: smoke.<tool>, sim.<suite>
+include $(TOP)/ci/ci.mk

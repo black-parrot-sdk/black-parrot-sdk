@@ -1,7 +1,7 @@
-From 1eea537c82cd6689b1bb94499d75a5171c967d66 Mon Sep 17 00:00:00 2001
+From 4b53dbcb5b46e24f5c40a340b756a60588a0234a Mon Sep 17 00:00:00 2001
 From: Dan Ruelas-Petrisko <petrisko@cs.washington.edu>
 Date: Sun, 13 Jul 2025 14:20:14 -0700
-Subject: [PATCH] Fixing output format
+Subject: [PATCH 5/5] Fixing output format
 
 ---
  run.py | 10 +++++-----
@@ -63,6 +63,3 @@ index 8703cb6..08d633c 100644
        asm_test    : Assembly test file
        iss_yaml    : ISS configuration file in YAML format
        isa         : ISA variant passed to the ISS
--- 
-2.18.4
-

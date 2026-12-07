@@ -24,6 +24,10 @@ else
 GNU_CONFIGURE_FLAGS += --with-arch=rv64gc --with-abi=lp64d
 endif
 GNU_CONFIGURE_FLAGS += --disable-gdb --disable-qemu-system --with-sim=spike
+
+# binutils' gprofng profiler doesn't build against newer glibc, and nothing
+# here uses it
+export BINUTILS_TARGET_FLAGS_EXTRA := --disable-gprofng
 GNU_CONFIGURE_FLAGS += --with-isa-spec=2.2 --with-cmodel=medany
 GNU_CONFIGURE_FLAGS += --with-target-cflags="-O2 -mstrict-align -mcmodel=medany -falign-functions=8"
 GNU_CONFIGURE_FLAGS += --with-target-cxxflags="-O2 -mstrict-align -mcmodel=medany -falign-functions=8"
@@ -57,6 +61,7 @@ $(eval $(call bsg_tgt_build_submodule,dromajo,$(BP_DROMAJO_DIR),$(BP_TOUCH_DIR),
 	@$(eval EXTRA_CONFIGURE_FLAGS := )
 	@$(call bsg_fn_default_cmake,$(@D),$<,$(BP_INSTALL_DIR),$(EXTRA_CONFIGURE_FLAGS))
 	@+$(MAKE) -C $(@D)
+	@$(MKDIR) -p $(BP_BIN_DIR) $(BP_LIB_DIR) $(BP_INCLUDE_DIR)
 	@$(CP) $(@D)/dromajo $(BP_BIN_DIR)
 	@$(CP) $(@D)/libdromajo_cosim.a $(BP_LIB_DIR)
 	@$(CP) $</include/* $(BP_INCLUDE_DIR)

@@ -1,0 +1,16 @@
+From: BlackParrot SDK
+Subject: [PATCH] Build for the generic target, not the build host
+
+-march=native makes binaries that crash with SIGILL on CPUs older than
+the build machine, which breaks the packaged tools.
+---
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -59,7 +59,6 @@
+         -D_LARGEFILE_SOURCE
+         -D_GNU_SOURCE
+         -D__STDC_FORMAT_MACROS
+-        -march=native -mtune=native
+         -fPIC
+ )
+ 

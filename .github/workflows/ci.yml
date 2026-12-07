@@ -1,0 +1,366 @@
+name: CI
+
+# Ported from .gitlab-ci.yml / .gitlab-ci.local.yml:
+#   build-image -> build-tools (build + smoke test) -> package-tools
+#     -> build-riscv -> package-riscv -> sim (run the programs on Dromajo/Spike)
+# Tools build once per platform in docker/ (Dockerfile.<platform>). RISC-V
+# programs don't depend on the host, so they build once, with the first
+# platform's tools, and every platform's simulators run them.
+#
+# Jobs run on GitHub's newest Ubuntu VM (ubuntu-latest), which only hosts
+# Docker: the platforms that matter are the images. Steps that must happen
+# inside a platform image use `make -C docker run`, the same target maintainers
+# use locally: the workspace is mounted at its own path and the container runs
+# as the runner's uid/gid.
+
+on:
+  push:
+    branches: [master, main, 'ci_*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      rebuild_image:
+        description: Rebuild the CI images without the layer cache
+        type: boolean
+        default: false
+      rebuild_tools:
+        description: Rebuild the tools instead of using cached builds
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE_REPO: ghcr.io/${{ github.repository }}
+  # Fork PRs can't push to this repo's registry, so they reuse the image
+  # published from the default branch (IMAGE_REPO:<platform>).
+  CAN_PUSH: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+  # The platform whose tools build the RISC-V programs
+  RISCV_PLATFORM: ubuntu26.04
+
+jobs:
+  # Lints the workflow files (with shellcheck on their run: scripts)
+  lint-workflows:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: actionlint
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7
+
+  build-image:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ubuntu26.04, rhel10]
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Pick image tag
+        id: ref
+        run: |
+          if [ "$GITHUB_REF" = "refs/heads/${{ github.event.repository.default_branch }}" ]; then
+            echo "latest=${IMAGE_REPO}:${{ matrix.platform }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: docker/setup-buildx-action@v4
+        if: env.CAN_PUSH == 'true'
+
+      - uses: docker/login-action@v4
+        if: env.CAN_PUSH == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        if: env.CAN_PUSH == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: docker
+          file: docker/Dockerfile.${{ matrix.platform }}
+          push: true
+          no-cache: ${{ inputs.rebuild_image == true }}
+          tags: |
+            ${{ env.IMAGE_REPO }}:${{ matrix.platform }}-${{ github.sha }}
+            ${{ steps.ref.outputs.latest }}
+          cache-from: type=registry,ref=${{ env.IMAGE_REPO }}:buildcache-${{ matrix.platform }}
+          cache-to: type=registry,ref=${{ env.IMAGE_REPO }}:buildcache-${{ matrix.platform }},mode=max
+
+  build-tools:
+    needs: build-image
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ubuntu26.04, rhel10]
+        tool: [dromajo, spike, gnudramfs, gnulinux]
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}:${{ matrix.platform }}${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && format('-{0}', github.sha) || '' }}
+      TOOL: ${{ matrix.tool }}
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/checkout@v7
+
+      # A tool's build depends only on its sources (submodule commits and
+      # patches), the build makefiles and the image's Dockerfile, so its packed
+      # install is cached under a hash of those (gitlinks and blob ids from
+      # git ls-tree). The month is in the key too, so every tool still
+      # rebuilds at least monthly against the current base image.
+      - name: Compute cache key
+        id: key
+        run: |
+          case $TOOL in
+            dromajo)   srcs=(dromajo patches/dromajo) ;;
+            spike)     srcs=(riscv-isa-sim patches/riscv-isa-sim) ;;
+            gnudramfs) srcs=(riscv-gnu-toolchain patches/riscv-gnu-toolchain libgloss-dramfs libperch) ;;
+            gnulinux)  srcs=(riscv-gnu-toolchain patches/riscv-gnu-toolchain) ;;
+            *)         echo "::error::no cache inputs listed for $TOOL"; exit 1 ;;
+          esac
+          hash=$(git ls-tree -r HEAD -- "${srcs[@]}" Makefile Makefile.common Makefile.env \
+            mk/Makefile.tools "docker/Dockerfile.$PLATFORM" docker/requirements.txt \
+            | sha256sum | cut -c1-16)
+          echo "key=tools-$PLATFORM-$TOOL-$(date -u +%Y%m)-$hash" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached build
+        id: cache
+        if: inputs.rebuild_tools != true
+        uses: actions/cache/restore@v6
+        with:
+          path: install-${{ matrix.tool }}.tar.gz
+          key: ${{ steps.key.outputs.key }}
+
+      - name: Unpack cached build
+        if: steps.cache.outputs.cache-hit == 'true'
+        run: mkdir install && tar -C install -xzf "install-$TOOL.tar.gz"
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build ${{ matrix.tool }}
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          make -C docker run PLATFORM="$PLATFORM" IMAGE="$IMAGE" \
+            CMD="make checkout && make -j$(nproc) build.$TOOL"
+
+      # Runs on cached builds too: checks the tool still works in this image
+      - name: Smoke test ${{ matrix.tool }}
+        run: |
+          make -C docker run PLATFORM="$PLATFORM" IMAGE="$IMAGE" CMD="make smoke.$TOOL"
+
+      - name: Pack installation
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: tar -C install --exclude=./touchfiles -czf "install-$TOOL.tar.gz" .
+
+      - name: Save build to cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: install-${{ matrix.tool }}.tar.gz
+          key: ${{ steps.key.outputs.key }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: install-${{ matrix.platform }}-${{ matrix.tool }}
+          path: install-${{ matrix.tool }}.tar.gz
+          retention-days: 7
+
+  # Replaces the GitLab scatter/gather jobs (package registry upload and
+  # download): merges the per-tool installs into one artifact per platform.
+  package-tools:
+    needs: build-tools
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ubuntu26.04, rhel10]
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: install-${{ matrix.platform }}-*
+          merge-multiple: true
+
+      - name: Merge installations
+        run: |
+          mkdir install
+          for t in install-*.tar.gz; do tar -C install -xzf "$t"; done
+          tar -C install -czf tools-${{ matrix.platform }}.tar.gz .
+
+      - uses: actions/upload-artifact@v7
+        id: upload
+        with:
+          name: tools-${{ matrix.platform }}
+          path: tools-${{ matrix.platform }}.tar.gz
+          retention-days: 30
+
+      # Download link for this run's package, on the run's summary page
+      - name: Link the package
+        env:
+          URL: ${{ steps.upload.outputs.artifact-url }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          echo "- **${PLATFORM}**: [tools-${PLATFORM}]($URL)" >> "$GITHUB_STEP_SUMMARY"
+
+  build-riscv:
+    needs: package-tools
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        # bootrom builds bedrock (its microcode) first
+        prog: [bootrom, bp-demos, bp-tests, riscv-tests, coremark, beebs, riscv-arch, riscv-dv, linux]
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}:ubuntu26.04${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && format('-{0}', github.sha) || '' }}
+      PROG: ${{ matrix.prog }}
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: tools-${{ env.RISCV_PLATFORM }}
+
+      - name: Unpack tools
+        run: mkdir install && tar -C install -xzf "tools-$RISCV_PLATFORM.tar.gz"
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build ${{ matrix.prog }}
+        run: |
+          make -C docker run PLATFORM="$RISCV_PLATFORM" IMAGE="$IMAGE" \
+            CMD="make checkout && make -j$(nproc) build.$PROG"
+
+      - name: Pack programs
+        run: tar -C riscv --exclude=./touchfiles -czf "riscv-$PROG.tar.gz" .
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: riscv-${{ matrix.prog }}
+          path: riscv-${{ matrix.prog }}.tar.gz
+          retention-days: 7
+
+  package-riscv:
+    needs: build-riscv
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: riscv-*
+          merge-multiple: true
+
+      - name: Merge programs
+        run: |
+          mkdir riscv
+          for t in riscv-*.tar.gz; do tar -C riscv -xzf "$t"; done
+          tar -C riscv -czf riscv.tar.gz .
+
+      - uses: actions/upload-artifact@v7
+        id: upload
+        with:
+          name: riscv
+          path: riscv.tar.gz
+          retention-days: 30
+
+      - name: Link the package
+        env:
+          URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          echo "- **RISC-V programs**: [riscv]($URL)" >> "$GITHUB_STEP_SUMMARY"
+
+  # Runs the programs on each platform's simulators (ci/<suite>.list)
+  sim:
+    needs: package-riscv
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ubuntu26.04, rhel10]
+        sim: [dromajo, spike]
+        suite: [bp-tests, bp-multicore, bp-demos, linux, riscv-arch, riscv-dv, riscv-tests, beebs, coremark]
+        # Which simulator runs each suite (as on GitLab): BlackParrot's own
+        # tests on Dromajo, the RISC-V suites on Spike, benchmarks on both
+        exclude:
+          - {sim: spike, suite: bp-tests}
+          - {sim: spike, suite: bp-multicore}
+          - {sim: spike, suite: bp-demos}
+          - {sim: spike, suite: linux}
+          - {sim: dromajo, suite: riscv-arch}
+          - {sim: dromajo, suite: riscv-dv}
+          - {sim: dromajo, suite: riscv-tests}
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}:${{ matrix.platform }}${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && format('-{0}', github.sha) || '' }}
+      PLATFORM: ${{ matrix.platform }}
+      SIM: ${{ matrix.sim }}
+      SUITE: ${{ matrix.suite }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: tools-${{ matrix.platform }}
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: riscv
+
+      - name: Unpack tools and programs
+        run: |
+          mkdir install riscv
+          tar -C install -xzf "tools-$PLATFORM.tar.gz"
+          tar -C riscv -xzf riscv.tar.gz
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run ${{ matrix.suite }} on ${{ matrix.sim }}
+        run: |
+          make -C docker run PLATFORM="$PLATFORM" IMAGE="$IMAGE" CMD="make sim.$SUITE SIM=$SIM"
+
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: sim-logs-${{ matrix.platform }}-${{ matrix.sim }}-${{ matrix.suite }}
+          path: work/smoke
+          retention-days: 7
+
+  # The one check branch protection requires: passes only if every job above
+  # passed, so the required check doesn't change when the matrices do
+  ci-ok:
+    if: always()
+    needs: [lint-workflows, build-image, build-tools, package-tools, build-riscv, package-riscv, sim]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check job results
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "$RESULTS"
+          for r in $RESULTS; do [ "$r" = success ] || exit 1; done

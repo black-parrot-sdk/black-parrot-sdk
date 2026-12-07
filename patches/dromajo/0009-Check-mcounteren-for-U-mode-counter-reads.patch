@@ -1,0 +1,18 @@
+From: BlackParrot SDK
+Subject: [PATCH] Check mcounteren for U-mode counter reads
+
+A U-mode counter read needs both mcounteren and scounteren set when
+S-mode is implemented (privileged spec, 3.1.11); Dromajo checked only
+scounteren. bp-tests/counteren_u_mode covers it.
+---
+--- a/src/riscv_cpu.cpp
++++ b/src/riscv_cpu.cpp
+@@ -1207,7 +1207,7 @@
+     uint32_t counteren = 0;
+ 
+     switch (s->priv) {
+-        case PRV_U: counteren = s->scounteren; break;
++        case PRV_U: counteren = s->mcounteren & s->scounteren; break;
+         case PRV_S: counteren = s->mcounteren; break;
+         case PRV_M: counteren = ~0; break;
+         default:;

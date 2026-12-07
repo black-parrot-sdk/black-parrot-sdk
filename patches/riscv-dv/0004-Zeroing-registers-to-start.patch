@@ -1,17 +1,24 @@
-From d77cbf23f6c5907b38b88a9a661aa3db7a4ca028 Mon Sep 17 00:00:00 2001
+From dcd748f5acab12bb94f60632f775d5155ce02358 Mon Sep 17 00:00:00 2001
 From: Dan Petrisko <petrisko@cs.washington.edu>
 Date: Fri, 5 Jul 2024 13:51:10 -0700
-Subject: [PATCH] Zeroing registers to start
+Subject: [PATCH 4/5] Zeroing registers to start
 
 ---
  src/riscv_asm_program_gen.sv | 32 ++++++++++++++++++++++++++++++++
  1 file changed, 32 insertions(+)
 
 diff --git a/src/riscv_asm_program_gen.sv b/src/riscv_asm_program_gen.sv
-index 4c96924..b16a9bd 100644
+index addf5d9..c4183ca 100644
 --- a/src/riscv_asm_program_gen.sv
 +++ b/src/riscv_asm_program_gen.sv
-@@ -73,6 +73,38 @@ class riscv_asm_program_gen extends uvm_object;
+@@ -66,20 +66,52 @@ class riscv_asm_program_gen extends uvm_object;
+     if (!support_pmp) begin
+       cfg.pmp_cfg.enable_pmp_exception_handler = 1'b0;
+     end
+ 
+     instr_stream.delete();
+     // Generate program header
+     gen_program_header();
      for (int hart = 0; hart < cfg.num_of_harts; hart++) begin
        string sub_program_name[$];
        instr_stream.push_back($sformatf("h%0d_start:", hart));
@@ -50,6 +57,10 @@ index 4c96924..b16a9bd 100644
        if (!cfg.bare_program_mode) begin
          setup_misa();
          // Create all page tables
--- 
-2.16.5
-
+         create_page_table(hart);
+         // Setup privileged mode registers and enter target privileged mode
+         pre_enter_privileged_mode(hart);
+       end
+       // Init section
+       gen_init_section(hart);
+       // If PMP is supported, we want to generate the associated trap handlers and the test_done

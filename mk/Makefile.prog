@@ -9,13 +9,16 @@ $(eval $(call bsg_tgt_build_submodule,bedrock,$(BP_BEDROCK_DIR),$(BP_RISCV_TOUCH
 	@$(MKDIR) -p $(PROG_DIR)
 	@$(CP) $</roms/*.bin $</roms/*.addr $</roms/*.mem $(PROG_DIR)
 
+# `clean` and the build targets run as separate makes throughout: in one
+# make under -j they run concurrently and clean deletes what the build makes
 $(eval $(call bsg_tgt_build_submodule,bootrom,$(BP_BOOTROM_DIR),$(BP_RISCV_TOUCH_DIR),$(BP_PATCH_DIR),$(BP_WORK_DIR)))
 %/.bootrom_build: | build.bedrock
 	@$(eval export CROSS_COMPILE=riscv64-unknown-elf-)
 	@$(eval export WITH_MARCH=$(PLATFORM_MARCH))
 	@$(eval export WITH_MABI=$(PLATFORM_MABI))
 	@$(eval export BP_SDK_UCODE_DIR=$(BP_RISCV_DIR)/bedrock)
-	@+$(MAKE) -C $< clean all
+	@+$(MAKE) -C $< clean
+	@+$(MAKE) -C $< all
 	@$(eval SUITE_DIR=$(subst .,,$(subst _build,,$(@F))))
 	@$(eval PROG_DIR=$(BP_RISCV_DIR)/$(SUITE_DIR))
 	@$(MKDIR) -p $(PROG_DIR)
@@ -39,7 +42,8 @@ $(eval $(call bsg_tgt_build_submodule,bp-demos,$(BP_DEMOS_DIR),$(BP_RISCV_TOUCH_
 	@$(eval export CROSS_COMPILE=$(PLATFORM_TRIPLE)-)
 	@$(eval export WITH_MARCH=$(PLATFORM_MARCH))
 	@$(eval export WITH_MABI=$(PLATFORM_MABI))
-	@+$(MAKE) -C $< clean all
+	@+$(MAKE) -C $< clean
+	@+$(MAKE) -C $< all
 	@$(eval SUITE_DIR=$(subst .,,$(subst _build,,$(@F))))
 	@$(eval PROG_DIR=$(BP_RISCV_DIR)/$(SUITE_DIR))
 	$(MKDIR) -p $(PROG_DIR)
@@ -52,7 +56,8 @@ $(eval $(call bsg_tgt_build_submodule,bp-tests,$(BP_TESTS_DIR),$(BP_RISCV_TOUCH_
 	@$(eval export CROSS_COMPILE=$(PLATFORM_TRIPLE)-)
 	@$(eval export WITH_MARCH=$(PLATFORM_MARCH))
 	@$(eval export WITH_MABI=$(PLATFORM_MABI))
-	@+$(MAKE) -C $< clean all
+	@+$(MAKE) -C $< clean
+	@+$(MAKE) -C $< all
 	@$(eval SUITE_DIR=$(subst .,,$(subst _build,,$(@F))))
 	@$(eval PROG_DIR=$(BP_RISCV_DIR)/$(SUITE_DIR))
 	@$(MKDIR) -p $(PROG_DIR)
@@ -150,9 +155,31 @@ $(eval $(call bsg_tgt_build_submodule,riscv-arch,$(BP_RISCV_ARCH_DIR),$(BP_RISCV
 	@$(FIND) $</work/riscof -name "*-01.signature" -exec $(CP) {} $(PROG_DIR) \;
 
 $(eval $(call bsg_tgt_build_submodule,riscv-dv,$(BP_RISCV_DV_DIR),$(BP_RISCV_TOUCH_DIR),$(BP_PATCH_DIR),$(BP_WORK_DIR)))
+# riscv-dv's generator is a UVM testbench, compiled with Verilator. It needs
+# Verilator features that only riscv-dv's Verilator branch has, so build the
+# Verilator and UVM that riscv-dv's own CI uses: their repos and commits are
+# read from its workflows, so they move with riscv-dv bumps.
+riscv_dv_wf    = $(BP_RISCV_DV_DIR)/.github/workflows/$(1)
+riscv_dv_pin   = $(shell sed -n 's/^ *$(2): *//p' $(call riscv_dv_wf,$(1)) | head -n1)
+riscv_dv_repo  = $(shell grep -o 'git clone https://github.com/[^ ]*$(2)' $(call riscv_dv_wf,$(1)) | head -n1 | cut -d' ' -f3)
 %/.riscv-dv_build:
 	@$(eval SUITE_DIR=$(subst .,,$(subst _build,,$(@F))))
 	@$(eval PROG_DIR=$(BP_RISCV_DIR)/$(SUITE_DIR))
+	@$(eval VL_REPO := $(call riscv_dv_repo,build-verilator.yml,verilator))
+	@$(eval VL_REV := $(call riscv_dv_pin,build-verilator.yml,TOOL_VERSION))
+	@$(eval UVM_REPO := $(call riscv_dv_repo,run-tests.yml,uvm-verilator))
+	@$(eval UVM_REV := $(call riscv_dv_pin,run-tests.yml,UVM_VERSION))
+	@echo "riscv-dv generator: Verilator $(VL_REPO)@$(VL_REV), UVM $(UVM_REPO)@$(UVM_REV)"
+	@test -n "$(VL_REPO)" -a -n "$(VL_REV)" -a -n "$(UVM_REPO)" -a -n "$(UVM_REV)"
+	git clone -q --filter=blob:none $(VL_REPO) $(@D)/verilator-src
+	git -C $(@D)/verilator-src checkout -q $(VL_REV)
+	cd $(@D)/verilator-src && autoconf && ./configure -q --prefix=$(@D)/verilator
+	+$(MAKE) -C $(@D)/verilator-src -s
+	+$(MAKE) -C $(@D)/verilator-src -s install
+	git clone -q --filter=blob:none $(UVM_REPO) $(@D)/uvm
+	git -C $(@D)/uvm checkout -q $(UVM_REV)
+	@$(eval export PATH:=$(@D)/verilator/bin:$(PATH))
+	@$(eval export UVM_HOME=$(@D)/uvm)
 	@$(eval export PYTHON=$(PYTHON))
 	@$(eval export RISCV_GCC=$(PLATFORM_TRIPLE)-gcc)
 	@$(eval export RISCV_OBJCOPY=$(PLATFORM_TRIPLE)-objcopy)
@@ -170,9 +197,15 @@ $(eval $(call bsg_tgt_build_submodule,linux,$(BP_LINUX_DIR),$(BP_RISCV_TOUCH_DIR
 	@$(eval PROG_DIR=$(BP_RISCV_DIR)/$(SUITE_DIR))
 	@$(eval export WITH_SHELL ?= $(BP_LINUX_DIR)/scripts/test_shutdown.sh)
 	@$(eval export MEM_SIZE ?= 64)
-	@+$(MAKE) -C $< OPENSBI_NCPUS=1 clean_opensbi linux-1.riscv
-	@+$(MAKE) -C $< OPENSBI_NCPUS=2 clean_opensbi linux-2.riscv
-	@+$(MAKE) -C $< OPENSBI_NCPUS=4 clean_opensbi linux-4.riscv
+	@# CMake 4 rejects cmake_minimum_required < 3.5, which some buildroot
+	@# host packages (hiredis) still declare
+	@$(eval export CMAKE_POLICY_VERSION_MINIMUM=3.5)
+	@+$(MAKE) -C $< OPENSBI_NCPUS=1 clean_opensbi
+	@+$(MAKE) -C $< OPENSBI_NCPUS=1 linux-1.riscv
+	@+$(MAKE) -C $< OPENSBI_NCPUS=2 clean_opensbi
+	@+$(MAKE) -C $< OPENSBI_NCPUS=2 linux-2.riscv
+	@+$(MAKE) -C $< OPENSBI_NCPUS=4 clean_opensbi
+	@+$(MAKE) -C $< OPENSBI_NCPUS=4 linux-4.riscv
 	@$(eval SUITE_DIR=$(subst .,,$(subst _build,,$(@F))))
 	@$(eval PROG_DIR=$(BP_RISCV_DIR)/$(SUITE_DIR))
 	@$(MKDIR) -p $(PROG_DIR)
