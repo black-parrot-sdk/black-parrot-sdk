@@ -136,7 +136,7 @@ out = $(BP_RISCV_DIR)/$(1)
 
 help: ## lists targets
 	@grep -hE '^[^#[:space:]].*:.*## ' $(MAKEFILE_LIST) \
-		| sed -E 's/^\$$\(addprefix ([a-z]+)\.,[^:]*\): [a-z]+\.%/\1.%/; s/^sim\.%/sim.<suite>/; s/^([a-z]+)\.%/\1.<component>/' \
+		| sed -E 's/^\$$\(addprefix ([a-z]+)\.,[^:]*\): [a-z]+\.%/\1.%/; s/^sim\.%/sim.<suite>/; s/^bump\.%/bump.<submodule>/; s/^([a-z]+)\.%/\1.<component>/' \
 		| awk 'BEGIN {FS = ":.*## "}; {printf "  \033[36m%-22s\033[0m %s\n", $$1, $$2}'
 
 # Components build one at a time: several build in their submodule
@@ -554,5 +554,5 @@ _build.zephyr:
 %.dump: %.riscv
 	$(PLATFORM_TRIPLE)-objdump -DS --visualize-jumps $< > $@
 
-# CI targets: smoke.<tool>, sim.<suite>
+# CI targets: smoke.<tool>, sim.<suite>, bump.<submodule>, versions, canary
 include $(TOP)/ci/ci.mk
