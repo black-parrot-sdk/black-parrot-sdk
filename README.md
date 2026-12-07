@@ -27,19 +27,23 @@ For most users, the following makefile targets will be the most useful:
 There are also common Makefile targets to maintain the repository:
 
 
-    make checkout;       # checkout submodules. Should be done before building tools
-    make bleach_all;     # wipes the whole repo clean. Use with caution
-    make help;           # prints information about documented targets
+    make checkout;       # checks out every submodule (builds check out what they need anyway)
+    make clean;          # removes the work directory
+    make help;           # lists the targets
 
 
-For advanced usage or debugging, standardized targets are provided for each tool.
-By default, these targets will only run if needed.
-Following is an example of these targets for building [Dromajo](https://github.com/ChipsAlliance/dromajo):
+Each tool and program suite also has its own targets.
+For example, for [Dromajo](https://github.com/ChipsAlliance/dromajo):
 
-    make patch.dromajo;   # checks out submodules and applies patches
-    make repatch.dromajo; # forces patch
-    make build.dromajo;   # builds the dromajo binary
-    make rebuild.dromajo; # forces build
+    make build.dromajo;    # builds Dromajo, if its submodule or patches changed since the last build
+    make rebuild.dromajo;  # forces a rebuild
+    make checkout.dromajo; # checks out its submodule at the pinned commit and applies its patches
+    make reset.dromajo;    # discards the patches (and any other edits) in its patched files
+    make clean.dromajo;    # removes its work directory and build stamp
+
+A build is stamped with its submodule commit and a hash of its patches, so bumping a submodule or editing a patch rebuilds it.
+Patches (patches/<submodule>/, with nested directories for nested submodules) are applied in place, in the submodule checkouts.
+When a component's commit or patches change, its patched files are reset and patched again, unless they hold edits the Makefile didn't make: then the build stops and asks you to commit, stash or `make reset.<component>` them.
 
 
 ## Repository Structure
@@ -49,12 +53,9 @@ Following is an example of these targets for building [Dromajo](https://github.c
         |---.github
             |---workflows
                 |---ci.yml          # [r] GitHub Actions: images, tool builds, program builds, simulations
-        |---Makefile                # [r] toplevel targets to run
-        |---Makefile.common         # [x] macros, not often modified by users
-        |---Makefile.env            # [w] black-parrot-sdk settings
-        |---mk
-            |---Makefile.tools      # [r] specific tool build targets
-            |---Makefile.prog       # [r] specific program build targets
+        |---Makefile                # [r] settings and every build target
+        |---patches
+            |---<submodule>         # [w] patches applied to each submodule (nested directories for nested submodules)
         |---docker
             |---Dockerfile.ubuntu26.04  # [r] CI image for Ubuntu 26.04
             |---Dockerfile.rhel10       # [r] CI image for RHEL 10 (AlmaLinux)
@@ -75,8 +76,7 @@ However, you may find these useful to override.
     BP_WORK_DIR     ?= $(BP_DIR)/work     ; # intermediate build directory
     BP_INSTALL_DIR  ?= $(BP_DIR)/install  ; # final installation directory for toolchains
     BP_RISCV_DIR    ?= $(BP_DIR)/riscv    ; # final installation directory for RISC-V binaries
-
-Additionally, if you have a different versions of Unix utilities you may find it useful to override their command in Makefile.common
+    PLATFORM        ?= dromajo_cosim      ; # the system programs are built for: dromajo_cosim, zynqparrot or vcu128
 
 ## Docker Containerization
 
@@ -98,9 +98,9 @@ To add a new test to BlackParrot using our libraries is simple. Using our framew
   - add the new test C file in bp-demos/src
   - add the test to the test\_list in bp-demos/Makefile.frag
   - execute make build.bp-demos at the sdk root directory
-This should build and install the test program to prog/bp-demos/foobar.riscv
+This should build and install the test program to riscv/bp-demos/foobar.riscv
 
-If you want to use your own build structure, include black-parrot-sdk/Makefile.env to import notable BlackParrot directory names as well as put the compiler on your path.
+If you want to use your own build structure, put install/bin on your PATH.
 To build a program, use the following flags:
   - riscv64-unknown-elf-gcc (for PanicRoom), riscv64-unknown-linux-gnu-gcc (for Linux)
   - --specs=dramfs.specs
@@ -139,8 +139,8 @@ The trace format is:
 libperch is the BlackParrot firmware library.
 It includes sample linker scripts for supported SoC platforms, start code for running bare-metal tests, emulation code for missing instructions and firmware routines for printing, serial input and output and program termination.
 
-libperch is automatically compiled as part of the toplevel `make sdk` target.
-It is automatically installed to ./lib/. Users should link this library when compiling a new bare-metal program for BlackParrot.
+libperch is automatically compiled as part of the toolchain build (`make tools_lite`).
+It is automatically installed to install/lib/. Users should link this library when compiling a new bare-metal program for BlackParrot.
 
 ## PanicRoom (aka libgloss-dramfs)
 
