@@ -81,7 +81,8 @@ ifeq ($(shell uname -s),Darwin)
 LINK_STRIP ?= -Wl,-dead_strip
 
 # macOS: dependencies come from docker/Brewfile. The GNU toolchain's build
-# needs GNU sed; GCC builds its own GMP, MPFR, MPC and isl (riscv-gnu-toolchain
+# needs GNU sed, and libgloss-dramfs and libperch install with GNU install
+# (coreutils). GCC builds its own GMP, MPFR, MPC and isl (riscv-gnu-toolchain
 # downloads them when the host has none on its default paths). glibc can't
 # build on macOS's case-insensitive file system, so gnulinux is Linux-only.
 # The zlib bundled with binutils doesn't compile against the newer macOS SDKs'
@@ -90,7 +91,7 @@ BINUTILS_HOST_FLAGS := --with-system-zlib
 HOMEBREW_PREFIX ?= $(shell brew --prefix 2>/dev/null)
 ifneq ($(HOMEBREW_PREFIX),)
 brew_opt := $(HOMEBREW_PREFIX)/opt
-export PATH := $(brew_opt)/gnu-sed/libexec/gnubin:$(brew_opt)/bison/bin:$(brew_opt)/flex/bin:$(PATH)
+export PATH := $(brew_opt)/coreutils/libexec/gnubin:$(brew_opt)/gnu-sed/libexec/gnubin:$(brew_opt)/bison/bin:$(brew_opt)/flex/bin:$(PATH)
 endif
 else
 LINK_STRIP ?= -s -Wl,--gc-sections

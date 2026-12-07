@@ -103,7 +103,7 @@ The repo is mounted at its own path and the container runs as your uid/gid, so f
 ## macOS (Homebrew)
 
 docker/Brewfile is the macOS counterpart of the Dockerfiles: it lists the Homebrew packages the tools need to build natively on macOS (Apple Silicon).
-On macOS, the Makefile puts GNU sed, bison and flex first on the search path, and builds binutils against the system zlib (its bundled copy doesn't compile with the newer macOS SDKs).
+On macOS, the Makefile puts GNU coreutils, sed, bison and flex first on the search path, and builds binutils against the system zlib (its bundled copy doesn't compile with the newer macOS SDKs).
 Use `gmake`, Homebrew's GNU make; Apple's make (3.81) is too old.
 Dromajo, Spike and the bare-metal toolchain (gnudramfs) build on macOS.
 The Linux toolchain (gnulinux) doesn't, because glibc can't build on macOS's case-insensitive file system.

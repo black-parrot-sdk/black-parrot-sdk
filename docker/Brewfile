@@ -1,7 +1,7 @@
 # macOS (Homebrew) counterpart of the Dockerfiles: everything the tools need to
 # build natively. Install with `brew bundle --file docker/Brewfile`, then build
-# with `gmake` (Apple's make is too old). The Makefile puts GNU sed, bison and
-# flex first on the search path.
+# with `gmake` (Apple's make is too old). The Makefile puts GNU coreutils,
+# sed, bison and flex first on the search path.
 
 brew "make"
 brew "autoconf"
@@ -13,6 +13,8 @@ brew "libelf"
 # riscv-gnu-toolchain (its README's macOS list)
 brew "gawk"
 brew "gnu-sed"
+# libgloss-dramfs and libperch install with GNU install -D -t
+brew "coreutils"
 brew "zstd"
 brew "expat"
 brew "texinfo"
