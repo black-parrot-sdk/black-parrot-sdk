@@ -208,3 +208,6 @@ We will gratefully accept PRs for:
 
 Each CI run on GitHub Actions publishes its builds as run artifacts: `tools-<platform>` (host tools for each image) and `riscv` (the RISC-V programs).
 These packages are highly experimental and there is no guarantee they will work on your machine, especially if there are OS differences.
+
+CI caches each tool's build, keyed on its submodule commit, its patches, the build makefiles and the image's Dockerfile, so a run only rebuilds the tools whose inputs changed (and every tool at least monthly).
+To force a full rebuild, run the CI workflow manually with `rebuild_tools` checked.
