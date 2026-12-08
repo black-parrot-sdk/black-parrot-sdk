@@ -92,6 +92,18 @@ jobs:
             exit 0
           fi
 
+          # Don't force-push over commits someone added to an open bump PR (e.g.
+          # regenerated patches); that PR is finished by hand and merged first
+          pr=$(gh pr list --head "$BRANCH" --state open --json number -q '.[0].number')
+          others=0
+          [ -z "$pr" ] || others=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE...$BRANCH" \
+                     -q '[.commits[].commit.author.email | select(. != "41898569+github-actions[bot]@users.noreply.github.com")] | length' \
+                     2>/dev/null || echo 0)
+          if [ "$others" != 0 ]; then
+            echo "::warning::$BRANCH has $others commit(s) not made by this workflow; leaving it as is"
+            exit 0
+          fi
+
           title="Bump ${SUMMARY/: / }"  # e.g. Bump riscv-tests 3df703c (2026-10-19) -> 5cb0e0f (2026-12-06)
           git config user.name 'github-actions[bot]'
           git config user.email '41898569+github-actions[bot]@users.noreply.github.com'
@@ -101,13 +113,12 @@ jobs:
 
           body="Automated by the [Bump submodules workflow]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID) (\`make bump.$SUB\`).
 
-          If CI fails because a patch in patches/$SUB no longer applies, regenerate it against the new commit and push it to this branch."
+          If CI fails because a patch in patches/$SUB no longer applies, regenerate it against the new commit and push it to this branch; later bumps then leave this PR alone until it is merged or closed."
           if [ "$UNTESTED" = true ]; then
             body="$body
 
           **CI doesn't build $SUB**, so passing CI says nothing about this bump: build and check it by hand before merging. This PR never auto-merges."
           fi
-          pr=$(gh pr list --head "$BRANCH" --state open --json number -q '.[0].number')
           if [ -n "$pr" ]; then
             gh pr edit "$pr" --title "$title"
           else
