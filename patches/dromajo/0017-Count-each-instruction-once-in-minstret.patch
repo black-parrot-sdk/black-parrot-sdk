@@ -1,0 +1,75 @@
+From: BlackParrot SDK
+Subject: [PATCH] Count each instruction once in minstret, and not the one that writes it
+
+A CSR instruction added the instructions retired so far to mcycle and
+minstret, and the end of the batch added them again from the batch's
+start. A write to minstret was then incremented for the writing
+instruction itself. bp-tests minstret_read_hazard expects csrw
+minstret, zero followed by four instructions to read 4, as on Spike.
+
+---
+diff --git a/include/dromajo_template.h b/include/dromajo_template.h
+index 0b90b85..ef48dba 100644
+--- a/include/dromajo_template.h
++++ b/include/dromajo_template.h
+@@ -1269,24 +1269,27 @@ int no_inline glue(riscv_cpu_interp, XLEN)(RISCVCPUState *s, int n_cycles) {
+                 funct3 &= 3;
+                 switch (funct3) {
+                     case 1: /* csrrw */
+                         s->insn_counter = GET_INSN_COUNTER();
+                         if (!s->stop_the_counter) {
+                             int delta = s->insn_counter - insn_counter_start;
+                             assert(delta >= 0);
+                             s->mcycle += delta;
+                             s->minstret += delta;
+                         }
++                        insn_counter_start = s->insn_counter; /* counted up to here */
+                         if (csr_read(s, funct3, &val2, imm, TRUE))
+                             goto illegal_insn;
+                         val2 = (intx_t)val2;
+                         err  = csr_write(s, funct3, imm, val);
++                        if (err >= 0 && imm == 0xb02 && !s->stop_the_counter)
++                            s->minstret--; /* the write is final: this instruction is not counted */
+                         if (err == -2)
+                             goto mmu_exception;
+                         if (err < 0)
+                             goto illegal_insn;
+                         if (rd != 0)
+                             write_reg(rd, val2);
+                         insn_counter_addend = s->insn_counter + n_cycles;
+                         if (err > 0) {
+                             s->pc = GET_PC() + 4;
+                             if (err == 2)
+@@ -1297,29 +1300,32 @@ int no_inline glue(riscv_cpu_interp, XLEN)(RISCVCPUState *s, int n_cycles) {
+                         break;
+                     case 2: /* csrrs */
+                     case 3: /* csrrc */
+                         s->insn_counter = GET_INSN_COUNTER();
+                         if (!s->stop_the_counter) {
+                             int delta = s->insn_counter - insn_counter_start;
+                             assert(delta >= 0);
+                             s->mcycle += delta;
+                             s->minstret += delta;
+                         }
++                        insn_counter_start = s->insn_counter; /* counted up to here */
+                         if (csr_read(s, funct3, &val2, imm, (rs1 != 0)))
+                             goto illegal_insn;
+                         val2 = (intx_t)val2;
+                         if (rs1 != 0) {
+                             if (funct3 == 2)
+                                 val = val2 | val;
+                             else
+                                 val = val2 & ~val;
+                             err = csr_write(s, funct3, imm, val);
++                            if (err >= 0 && imm == 0xb02 && !s->stop_the_counter)
++                                s->minstret--; /* the write is final: this instruction is not counted */
+                             if (err == -2)
+                                 goto mmu_exception;
+                             if (err < 0)
+                                 goto illegal_insn;
+                         } else {
+                             err = 0;
+                         }
+                         if (rd != 0)
+                             write_reg(rd, val2);
+                         if (err > 0) {
