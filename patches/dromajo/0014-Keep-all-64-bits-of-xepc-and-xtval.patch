@@ -1,0 +1,53 @@
+From: BlackParrot SDK
+Subject: [PATCH] Keep all 64 bits of xepc and xtval
+
+Boom/Rocket's 49-bit sign extension turned invalid jump targets
+and data addresses into their valid aliases. BlackParrot's bp-tests
+jump_upper_bits, xret_upper_bits and tval_upper_bits check that mepc
+and mtval never hold the alias, as Spike does.
+
+---
+diff --git a/src/riscv_cpu.cpp b/src/riscv_cpu.cpp
+index 5ca37fa..d50b25c 100644
+--- a/src/riscv_cpu.cpp
++++ b/src/riscv_cpu.cpp
+@@ -65,30 +65,30 @@
+ 
+ #define write_fp_reg(x, val)                     \
+     ({                                           \
+         s->most_recently_written_fp_reg = (x);   \
+         s->fp_reg[x]                    = (val); \
+         s->fs                           = 3;     \
+     })
+ #define read_fp_reg(x) (s->fp_reg[x])
+ 
+ /*
+- * Boom/Rocket doesn't implement all bits in all CSRs but
+- * stores Sv+1, that, is 49 bits and reads are sign-extended from bit
+- * 49 onwards.  For the emulator we achieve this by keeping the
+- * register canonical on writes (as opposed to reads).
++ * xepc and xtval keep all 64 bits. Boom/Rocket store 49 bits and
++ * sign-extend from bit 48, which turns an invalid address (a jump target
++ * or data address whose upper bits are set) into its valid alias in the
++ * low bits; the privileged spec only allows converting an invalid address
++ * into another invalid one.
+  */
+-#define CANONICAL_S49(v) ((intptr_t)(v) << (63 - 48) >> (63 - 48))
+-#define MEPC_TRUNCATE    CANONICAL_S49
+-#define MTVAL_TRUNCATE   CANONICAL_S49
+-#define SEPC_TRUNCATE    CANONICAL_S49
+-#define STVAL_TRUNCATE   CANONICAL_S49
++#define MEPC_TRUNCATE(v)  (v)
++#define MTVAL_TRUNCATE(v) (v)
++#define SEPC_TRUNCATE(v)  (v)
++#define STVAL_TRUNCATE(v) (v)
+ 
+ // PMPADDR CSRs only have 38-bits
+ #define PMPADDR_MASK 0x3fffffffff
+ 
+ #ifdef CONFIG_LOGFILE
+ static FILE *log_file;
+ 
+ void log_vprintf(const char *fmt, va_list ap) {
+     if (!log_file)
+         log_file = fopen("/tmp/riscemu.log", "wb");

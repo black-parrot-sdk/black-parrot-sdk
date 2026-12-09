@@ -1,0 +1,79 @@
+From: BlackParrot SDK
+Subject: [PATCH] Stall a hart in WFI when not cosimulating
+
+WFI set power_down_flag, but the hart kept executing the instructions
+after it, and mtime follows mcycle, so a timer only woke the hart after
+thousands of retired instructions. bp-tests wfi checks that minstret
+stays small while the hart waits, as on Spike. A waiting hart now
+retires nothing while its mcycle (and so mtime) advances, and resumes
+once an enabled interrupt is pending. Outside cosimulation, WFI also
+powered down with an enabled interrupt already pending (an && / ||
+precedence slip), which riscv-tests rv64si-p-wfi rejects once the hart
+actually stalls. Cosimulation, which steps with the DUT, is unchanged.
+
+---
+diff --git a/include/dromajo_template.h b/include/dromajo_template.h
+index ef48dba..2627746 100644
+--- a/include/dromajo_template.h
++++ b/include/dromajo_template.h
+@@ -1396,22 +1396,22 @@ int no_inline glue(riscv_cpu_interp, XLEN)(RISCVCPUState *s, int n_cycles) {
+                                     goto illegal_insn;
+                                 /* "When TW=1, if WFI is executed in S- mode, and
+                                    it does not complete within an
+                                    implementation-specific, bounded time limit,
+                                    the WFI instruction causes an illegal
+                                    instruction trap." */
+                                 if (s->priv == PRV_S && s->mstatus & MSTATUS_TW)
+                                     goto illegal_insn;
+                                 /* go to power down if no enabled interrupts are
+                                    pending */
+-                                if (((s->mip & s->mie) == 0) && (s->machine->common.pending_interrupt == -1)
+-                                    || !s->machine->common.cosim) {
++                                if (((s->mip & s->mie) == 0)
++                                    && (s->machine->common.pending_interrupt == -1 || !s->machine->common.cosim)) {
+                                     s->power_down_flag = TRUE;
+                                     s->pc              = GET_PC() + 4;
+                                     goto done_interp;
+                                 }
+                                 break;
+                             default:
+                                 if ((imm >> 5) == 0x09) {
+                                     /* sfence.vma */
+                                     if (insn & 0x00007f80)
+                                         goto illegal_insn;
+diff --git a/src/dromajo_main.cpp b/src/dromajo_main.cpp
+index 848d59d..e97c543 100644
+--- a/src/dromajo_main.cpp
++++ b/src/dromajo_main.cpp
+@@ -490,22 +490,30 @@ static EthernetDevice *slirp_open(void) {
+ #endif /* CONFIG_SLIRP */
+ 
+ void *dw_apb_uart1;
+ void *dw_apb_uart0;
+ 
+ void dw_apb_uart_poll(void *dw_apb_uart);
+ 
+ BOOL virt_machine_run(RISCVMachine *s, int hartid, int n_cycles) {
+     (void)virt_machine_get_sleep_duration(s, hartid, MAX_SLEEP_TIME);
+ 
+-    riscv_cpu_interp64(s->cpu_state[hartid], n_cycles);
+     RISCVCPUState *cpu = s->cpu_state[hartid];
++    if (riscv_cpu_get_power_down(cpu) && (cpu->mip & cpu->mie) != 0)
++        cpu->power_down_flag = FALSE;
++    if (riscv_cpu_get_power_down(cpu) && !s->common.cosim) {
++        /* A hart waiting in WFI retires nothing, but time (mtime follows
++           mcycle) still passes, so its timer interrupt can wake it */
++        cpu->mcycle += n_cycles;
++    } else {
++        riscv_cpu_interp64(cpu, n_cycles);
++    }
+     if (s->htif_tohost_addr) {
+         uint32_t tohost;
+         bool     fail = true;
+         tohost        = riscv_phys_read_u32(s->cpu_state[hartid], s->htif_tohost_addr, &fail);
+         if (!fail && tohost & 1) {
+             if (tohost != 1)
+                 cpu->benchmark_exit_code = tohost;
+             return false;
+         }
+     }

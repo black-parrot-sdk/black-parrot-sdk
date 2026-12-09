@@ -1,0 +1,37 @@
+From: BlackParrot SDK
+Subject: [PATCH] Report only the 16 bits of an illegal compressed instruction in tval
+
+insn holds the 32 bits at the PC, so the tval of an illegal compressed
+instruction included the next halfword. BlackParrot (black-parrot#1353)
+and Spike report the 16-bit encoding; bp-tests tval_compressed_illegal
+checks it.
+
+---
+diff --git a/include/dromajo_template.h b/include/dromajo_template.h
+index cd8d187..0b90b85 100644
+--- a/include/dromajo_template.h
++++ b/include/dromajo_template.h
+@@ -1991,21 +1991,22 @@ int no_inline glue(riscv_cpu_interp, XLEN)(RISCVCPUState *s, int n_cycles) {
+                 }
+                 NEXT_INSN;
+ #endif
+             default: goto illegal_insn;
+         }
+         /* update PC for next instruction */
+     jump_insn:;
+     } /* end of main loop */
+ illegal_insn:
+     s->pending_exception = CAUSE_ILLEGAL_INSTRUCTION;
+-    s->pending_tval      = insn;
++    /* a compressed instruction's own 16 bits, not the halfword after it */
++    s->pending_tval      = (insn & 3) == 3 ? insn : (insn & 0xffff);
+ mmu_exception:
+ exception:
+     s->pc = GET_PC();
+     if (s->pending_exception >= 0) {
+         //if (s->pending_exception < CAUSE_USER_ECALL || s->pending_exception > CAUSE_USER_ECALL + 3) {
+             /* All other causes cancelled the instruction and shouldn't be
+              * counted in minstret */
+             --insn_counter_addend;
+             --insn_executed;
+         //}
