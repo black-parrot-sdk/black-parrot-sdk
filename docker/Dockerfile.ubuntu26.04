@@ -5,7 +5,7 @@ FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5
 LABEL maintainer="Dan Petrisko <petrisko@cs.washington.edu>"
 
 # Ubuntu tools: the RISC-V toolchain, Spike and Dromajo; Buildroot (Linux);
-# opam for Sail (riscv-arch's reference model)
+# Ruby and Bundler for riscv-arch-test's UDB gems
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -y && apt-get install -y --no-install-recommends \
         tzdata uuid-dev \
@@ -15,27 +15,15 @@ RUN apt-get update -y && apt-get install -y --no-install-recommends \
         help2man perl make flex libfl-dev bison texinfo gettext \
         libgmp-dev libmpfr-dev libmpc-dev libexpat1-dev zlib1g-dev libssl-dev \
         ccache cmake ninja-build pkg-config device-tree-compiler \
-        opam z3 \
+        ruby ruby-bundler ruby-dev libyaml-dev \
         && apt-get clean && rm -rf /var/lib/apt/lists/*
 
-# Python packages in a venv that any user can run. riscv-arch's build
-# pip-installs riscof into it, so it is writable by everyone.
+# Python packages (requirements.txt) in a venv that any user can run
 ENV VIRTUAL_ENV=/opt/venv
 ENV PATH=$VIRTUAL_ENV/bin:$PATH
 COPY requirements.txt /opt/venv/
 RUN python3 -m venv $VIRTUAL_ENV && pip install --no-cache-dir -r /opt/venv/requirements.txt \
-    && chmod -R a+rwX $VIRTUAL_ENV
-
-# Sail, which riscv-arch uses to build the sail-riscv reference model. The
-# version must match riscv-arch-test's sail-riscv submodule.
-ARG OCAML_VERSION=4.14.2
-ARG SAIL_VERSION=0.18
-ENV OPAMROOT=/opt/opam OPAMYES=1
-RUN opam init --bare --disable-sandboxing --no-setup && \
-    opam switch create default ocaml-base-compiler.$OCAML_VERSION && \
-    opam install --switch=default sail.$SAIL_VERSION && \
-    opam clean -a -c -s --logs && chmod -R a+rX $OPAMROOT
-ENV PATH=$OPAMROOT/default/bin:$PATH
+    && chmod -R a+rX $VIRTUAL_ENV
 
 # No user is baked in: run with your own uid/gid (docker run --user, or podman
 # --userns=keep-id) and mount the repo at its own path; see docker/Makefile.

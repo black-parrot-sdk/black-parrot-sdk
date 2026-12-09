@@ -1,0 +1,19 @@
+# riscv-arch-test extensions (test groups) not built for BlackParrot, one per
+# line, each with the reason. The build passes them to riscv-arch-test as
+# EXCLUDE_EXTENSIONS.
+#
+# Only tests that can't be built belong here. Tests that build but fail on
+# BlackParrot stay in, so a fix shows up as a pass: black-parrot lists them in
+# its ci/known-failing.list.
+
+# The tests set up a page-table entry for RVMODEL_ACCESS_FAULT_ADDRESS with la,
+# which can't reach it from code at 0x8000_0000, so they don't assemble.
+# BlackParrot has no lower address where loads and stores fault: the host I/O
+# region (physical address bit 33 and up) faults only for fetches, by design
+# (https://github.com/black-parrot/black-parrot/issues/1364).
+Sv_ExceptionsSm_sv39_exceptions
+Sv_ExceptionsZaamoSm_sv39_exceptions
+Sv_ExceptionsZaamo_sv39_exceptions
+Sv_ExceptionsZalrscSm_sv39_exceptions
+Sv_ExceptionsZalrsc_sv39_exceptions
+Sv_Exceptions_sv39_exceptions

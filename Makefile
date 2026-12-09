@@ -144,9 +144,11 @@ skip.yocto               := bp-yocto-layer meta-linux-mainline poky
 sub_patches = $(sort $(shell find $(BP_PATCH_DIR)/$(1) -name '*.patch' 2>/dev/null))
 patch_dirs  = $(sort $(patsubst $(BP_PATCH_DIR)/%/,%,$(dir $(call sub_patches,$(1)))))
 
-# build stamp key: <submodule sha in the index>[-<patch hash>]
-sha   = $(shell git -C $(TOP) ls-files -s $(dir.$(1)) | cut -d' ' -f2)
-key   = $(call sha,$(1))$(if $(call sub_patches,$(dir.$(1))),-$(shell cat $(call sub_patches,$(dir.$(1))) | $(SHA1) | cut -c1-12))
+# build stamp key: <submodule sha in the index>[-<hash of its patches and of
+# the other files it builds from, inputs.<component>>]
+sha    = $(shell git -C $(TOP) ls-files -s $(dir.$(1)) | cut -d' ' -f2)
+inputs = $(strip $(call sub_patches,$(dir.$(1))) $(inputs.$(1)))
+key    = $(call sha,$(1))$(if $(call inputs,$(1)),-$(shell cat $(call inputs,$(1)) | $(SHA1) | cut -c1-12))
 stamp = $(if $(filter $(1),$(TOOLS)),$(BP_TOUCH_DIR),$(BP_RISCV_TOUCH_DIR))/$(1).build.$(call key,$(1))
 
 src = $(TOP)/$(dir.$(1))
@@ -504,13 +506,33 @@ _build.spec2000 _build.spec2006 _build.spec2017: _build.%:
 	$(MAKE) -C $(call src,$*)
 	$(call install_progs,$*)
 
-_build.riscv-arch: export LC_ALL := en_US.utf-8
-_build.riscv-arch: export LANG   := en_US.utf-8
+# riscv-arch-test (ACT4) generates its tests, compiles them for BlackParrot's
+# configuration (config/riscv-arch-test, kept here), runs each on the Sail
+# reference model and compiles the expected results in: self-checking ELFs
+# that end through the BlackParrot host's finish register. It needs Ruby and
+# Bundler (UDB gems) and uv, and downloads Sail's release binary.
+ARCH_CONFIG  := $(TOP)/config/riscv-arch-test/blackparrot-rv64gcb
+ARCH_EXCLUDE  = $(shell sed -e 's/\#.*//' -e '/^[[:space:]]*$$/d' $(TOP)/config/riscv-arch-test/exclude.txt | paste -sd, -)
+SAIL_VERSION := 0.17.1
+SAIL_URL      = https://github.com/riscv/sail-riscv/releases/download/$(SAIL_VERSION)/sail-riscv-$(shell uname)-$(shell uname -m).tar.gz
+inputs.riscv-arch = $(sort $(shell find $(TOP)/config/riscv-arch-test -type f 2>/dev/null))
+_build.riscv-arch: export LC_ALL      := C.UTF-8
+_build.riscv-arch: export LANG        := C.UTF-8
+_build.riscv-arch: export BUNDLE_PATH := $(call wrk,riscv-arch)/bundle
+_build.riscv-arch: export UV_PROJECT_ENVIRONMENT := $(call wrk,riscv-arch)/venv
+# The image's Python, not .python-version's newer one, which some of the
+# framework's packages have no wheels for yet
+_build.riscv-arch: export UV_PYTHON   := $(PYTHON)
+_build.riscv-arch: export PATH        := $(call wrk,riscv-arch)/sail/bin:$(PATH)
 _build.riscv-arch:
-	$(MAKE) -C $(call src,riscv-arch) all
+	mkdir -p $(call wrk,riscv-arch)/sail
+	curl -fsSL $(SAIL_URL) | tar -xz -C $(call wrk,riscv-arch)/sail --strip-components=1
+	$(MAKE) -C $(call src,riscv-arch) MISE= CLEAN_INTERMEDIATES=True \
+		CONFIG_FILES=$(ARCH_CONFIG)/test_config.yaml WORKDIR=$(call wrk,riscv-arch)/work \
+		EXCLUDE_EXTENSIONS=$(ARCH_EXCLUDE)
 	mkdir -p $(call out,riscv-arch)
-	find $(call src,riscv-arch)/work/riscof \( -name "*-01.riscv" -o -name "*-01.signature" \) \
-		-exec cp {} $(call out,riscv-arch) \;
+	find $(call wrk,riscv-arch)/work/$(notdir $(ARCH_CONFIG))/elfs -name '*.elf' \
+		-exec sh -c 'cp "$$1" $(call out,riscv-arch)/$$(basename "$$1" .elf).riscv' sh {} \;
 
 # riscv-dv's generator is a UVM testbench, compiled with Verilator. It needs
 # Verilator features that only riscv-dv's Verilator branch has, so build the

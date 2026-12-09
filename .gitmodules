@@ -74,10 +74,10 @@
     path = spec2017
     url = https://github.com/black-parrot-sdk/spec2017.git
     branch = master
-[submodule "bp-riscv-arch-test"]
+[submodule "riscv-arch-test"]
     path = riscv-arch-test
-    url = https://github.com/black-parrot-sdk/bp-riscv-arch-test.git
-    branch = master
+    url = https://github.com/riscv-non-isa/riscv-arch-test.git
+    branch = act4
 
 # BlackParrot OS wrappers
 [submodule "bp-zephyr"]

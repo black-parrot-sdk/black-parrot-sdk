@@ -62,6 +62,8 @@ When a component's commit or patches change, its patched files are reset and pat
         |---Makefile                # [r] settings and every build target
         |---patches
             |---<submodule>         # [w] patches applied to each submodule (nested directories for nested submodules)
+        |---config
+            |---riscv-arch-test     # [w] BlackParrot's riscv-arch-test (ACT4) configuration and excluded tests
         |---docker
             |---Dockerfile.ubuntu26.04  # [r] CI image for Ubuntu 26.04
             |---Dockerfile.rhel10       # [r] CI image for RHEL 10 (AlmaLinux)
