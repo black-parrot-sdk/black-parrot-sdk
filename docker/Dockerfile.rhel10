@@ -25,11 +25,13 @@ RUN dnf install -y --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
         ruby ruby-devel rubygem-bundler libyaml-devel \
     && dnf clean all && rm -rf /var/cache/dnf
 
-# Python packages (requirements.txt) in a venv that any user can run
+# Python packages (requirements.txt) in a venv that any user can run. EPEL has
+# no Z3, which Verilator runs to solve riscv-dv's constraints, so it comes from
+# PyPI here (z3-solver).
 ENV VIRTUAL_ENV=/opt/venv
 ENV PATH=$VIRTUAL_ENV/bin:$PATH
 COPY requirements.txt /opt/venv/
-RUN python3 -m venv $VIRTUAL_ENV && pip install --no-cache-dir -r /opt/venv/requirements.txt \
+RUN python3 -m venv $VIRTUAL_ENV && pip install --no-cache-dir -r /opt/venv/requirements.txt z3-solver==5.5.0.0 \
     && chmod -R a+rX $VIRTUAL_ENV
 
 # No user is baked in: run with your own uid/gid (docker run --user, or podman

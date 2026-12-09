@@ -5,7 +5,8 @@ FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5
 LABEL maintainer="Dan Petrisko <petrisko@cs.washington.edu>"
 
 # Ubuntu tools: the RISC-V toolchain, Spike and Dromajo; Buildroot (Linux);
-# Ruby and Bundler for riscv-arch-test's UDB gems
+# Z3, which Verilator runs to solve riscv-dv's constraints; Ruby and Bundler for
+# riscv-arch-test's UDB gems
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -y && apt-get install -y --no-install-recommends \
         tzdata uuid-dev \
@@ -15,7 +16,7 @@ RUN apt-get update -y && apt-get install -y --no-install-recommends \
         help2man perl make flex libfl-dev bison texinfo gettext \
         libgmp-dev libmpfr-dev libmpc-dev libexpat1-dev zlib1g-dev libssl-dev \
         ccache cmake ninja-build pkg-config device-tree-compiler \
-        ruby ruby-bundler ruby-dev libyaml-dev \
+        z3 ruby ruby-bundler ruby-dev libyaml-dev \
         && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # Python packages (requirements.txt) in a venv that any user can run
