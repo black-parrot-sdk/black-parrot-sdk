@@ -1,0 +1,236 @@
+From: BlackParrot SDK
+Subject: [PATCH] Add Zba, Zbb and Zbs
+
+BlackParrot implements the Zba, Zbb and Zbs bit-manipulation extensions,
+which upstream Dromajo doesn't decode, so cosimulation stopped at the
+first one. The OP, OP-IMM, OP-32 and OP-IMM-32 decoders now try them
+first, and misa reports B.
+---
+diff --git a/include/dromajo_template.h b/include/dromajo_template.h
+index eb584c4..7e80374 100644
+--- a/include/dromajo_template.h
++++ b/include/dromajo_template.h
+@@ -162,6 +162,166 @@ static inline uintx_t glue(mulhsu, XLEN)(intx_t a, uintx_t b) {
+ 
+ #endif
+ 
++#if XLEN <= 64
++/*
++ * Zba, Zbb and Zbs (and their RV64 *.uw and *w forms). Sets *res and returns
++ * TRUE if insn is one of them; a and b are rs1 and rs2.
++ */
++static inline BOOL glue(bitmanip_op, XLEN)(uint32_t insn, uintx_t a, uintx_t b, uintx_t *res) {
++    uint32_t opcode = insn & 0x7f;
++    uint32_t funct3 = (insn >> 12) & 7;
++    uint32_t funct7 = insn >> 25;
++    uint32_t funct12 = insn >> 20;
++    uint32_t rs2 = (insn >> 20) & 0x1f;
++    /* shift-immediate forms: the bits above shamt, as a funct7 with a 0 LSB on
++       RV64 (6-bit shamt) */
++    uint32_t imm_hi = (XLEN == 64) ? ((insn >> 26) << 1) : funct7;
++    unsigned shamt  = (insn >> 20) & (XLEN - 1);
++    unsigned sh     = b & (XLEN - 1);
++    int      i;
++    uintx_t  r;
++
++    switch (opcode) {
++        case 0x33: /* OP */
++            switch ((funct7 << 3) | funct3) {
++                case (0x20 << 3) | 7: *res = a & ~b; return TRUE;      /* andn */
++                case (0x20 << 3) | 6: *res = a | ~b; return TRUE;      /* orn */
++                case (0x20 << 3) | 4: *res = ~(a ^ b); return TRUE;    /* xnor */
++                case (0x05 << 3) | 4: *res = (intx_t)a < (intx_t)b ? a : b; return TRUE; /* min */
++                case (0x05 << 3) | 5: *res = a < b ? a : b; return TRUE;                 /* minu */
++                case (0x05 << 3) | 6: *res = (intx_t)a < (intx_t)b ? b : a; return TRUE; /* max */
++                case (0x05 << 3) | 7: *res = a < b ? b : a; return TRUE;                 /* maxu */
++                case (0x30 << 3) | 1: *res = sh ? (a << sh) | (a >> (XLEN - sh)) : a; return TRUE; /* rol */
++                case (0x30 << 3) | 5: *res = sh ? (a >> sh) | (a << (XLEN - sh)) : a; return TRUE; /* ror */
++                case (0x10 << 3) | 2: *res = b + (a << 1); return TRUE; /* sh1add */
++                case (0x10 << 3) | 4: *res = b + (a << 2); return TRUE; /* sh2add */
++                case (0x10 << 3) | 6: *res = b + (a << 3); return TRUE; /* sh3add */
++                case (0x24 << 3) | 1: *res = a & ~((uintx_t)1 << sh); return TRUE; /* bclr */
++                case (0x24 << 3) | 5: *res = (a >> sh) & 1; return TRUE;         /* bext */
++                case (0x14 << 3) | 1: *res = a | ((uintx_t)1 << sh); return TRUE;  /* bset */
++                case (0x34 << 3) | 1: *res = a ^ ((uintx_t)1 << sh); return TRUE;  /* binv */
++#if XLEN == 32
++                case (0x04 << 3) | 4: if (rs2 != 0) return FALSE; *res = a & 0xffff; return TRUE; /* zext.h */
++#endif
++                default: return FALSE;
++            }
++        case 0x13: /* OP-IMM */
++            if (funct3 == 1 && funct7 == 0x30) {
++                switch (rs2) {
++                    case 0: /* clz */
++                        for (r = 0; r < XLEN && !((a >> (XLEN - 1 - r)) & 1); r++)
++                            ;
++                        *res = r;
++                        return TRUE;
++                    case 1: /* ctz */
++                        for (r = 0; r < XLEN && !((a >> r) & 1); r++)
++                            ;
++                        *res = r;
++                        return TRUE;
++                    case 2: /* cpop */
++                        for (r = 0, i = 0; i < XLEN; i++)
++                            r += (a >> i) & 1;
++                        *res = r;
++                        return TRUE;
++                    case 4: *res = (intx_t)(int8_t)a; return TRUE;  /* sext.b */
++                    case 5: *res = (intx_t)(int16_t)a; return TRUE; /* sext.h */
++                    default: return FALSE;
++                }
++            }
++            if (funct3 == 5 && funct12 == 0x287) { /* orc.b */
++                for (r = 0, i = 0; i < XLEN; i += 8)
++                    if ((a >> i) & 0xff)
++                        r |= (uintx_t)0xff << i;
++                *res = r;
++                return TRUE;
++            }
++            if (funct3 == 5 && funct12 == (XLEN == 64 ? 0x6b8 : 0x698)) { /* rev8 */
++                for (r = 0, i = 0; i < XLEN; i += 8)
++                    r |= ((a >> i) & 0xff) << (XLEN - 8 - i);
++                *res = r;
++                return TRUE;
++            }
++            switch ((imm_hi << 3) | funct3) {
++                case (0x30 << 3) | 5: *res = shamt ? (a >> shamt) | (a << (XLEN - shamt)) : a; return TRUE; /* rori */
++                case (0x24 << 3) | 1: *res = a & ~((uintx_t)1 << shamt); return TRUE; /* bclri */
++                case (0x24 << 3) | 5: *res = (a >> shamt) & 1; return TRUE;         /* bexti */
++                case (0x14 << 3) | 1: *res = a | ((uintx_t)1 << shamt); return TRUE;  /* bseti */
++                case (0x34 << 3) | 1: *res = a ^ ((uintx_t)1 << shamt); return TRUE;  /* binvi */
++                default: return FALSE;
++            }
++#if XLEN == 64
++        case 0x1b: /* OP-IMM-32 */
++            if (funct3 == 1 && funct7 == 0x30) {
++                uint32_t w = (uint32_t)a;
++                switch (rs2) {
++                    case 0: /* clzw */
++                        for (r = 0; r < 32 && !((w >> (31 - r)) & 1); r++)
++                            ;
++                        *res = r;
++                        return TRUE;
++                    case 1: /* ctzw */
++                        for (r = 0; r < 32 && !((w >> r) & 1); r++)
++                            ;
++                        *res = r;
++                        return TRUE;
++                    case 2: /* cpopw */
++                        for (r = 0, i = 0; i < 32; i++)
++                            r += (w >> i) & 1;
++                        *res = r;
++                        return TRUE;
++                    default: return FALSE;
++                }
++            }
++            if (funct3 == 1 && (insn >> 26) == 0x02) { /* slli.uw */
++                *res = (uintx_t)(uint32_t)a << ((insn >> 20) & 63);
++                return TRUE;
++            }
++            if (funct3 == 5 && funct7 == 0x30) { /* roriw */
++                uint32_t w = (uint32_t)a, s5 = (insn >> 20) & 31;
++                *res = (intx_t)(int32_t)(s5 ? (w >> s5) | (w << (32 - s5)) : w);
++                return TRUE;
++            }
++            return FALSE;
++        case 0x3b: /* OP-32 */
++            switch ((funct7 << 3) | funct3) {
++                case (0x04 << 3) | 0: *res = b + (uint32_t)a; return TRUE; /* add.uw */
++                case (0x04 << 3) | 4: if (rs2 != 0) return FALSE; *res = a & 0xffff; return TRUE; /* zext.h */
++                case (0x10 << 3) | 2: *res = b + ((uintx_t)(uint32_t)a << 1); return TRUE; /* sh1add.uw */
++                case (0x10 << 3) | 4: *res = b + ((uintx_t)(uint32_t)a << 2); return TRUE; /* sh2add.uw */
++                case (0x10 << 3) | 6: *res = b + ((uintx_t)(uint32_t)a << 3); return TRUE; /* sh3add.uw */
++                case (0x30 << 3) | 1: { /* rolw */
++                    uint32_t w = (uint32_t)a, s5 = b & 31;
++                    *res = (intx_t)(int32_t)(s5 ? (w << s5) | (w >> (32 - s5)) : w);
++                    return TRUE;
++                }
++                case (0x30 << 3) | 5: { /* rorw */
++                    uint32_t w = (uint32_t)a, s5 = b & 31;
++                    *res = (intx_t)(int32_t)(s5 ? (w >> s5) | (w << (32 - s5)) : w);
++                    return TRUE;
++                }
++                default: return FALSE;
++            }
++#endif
++        default: return FALSE;
++    }
++}
++
++/* In the interpreter: executes a bitmanip instruction, if insn is one */
++#undef BITMANIP_OP
++#define BITMANIP_OP                                                                  \
++    {                                                                                \
++        uintx_t bres;                                                                \
++        if (glue(bitmanip_op, XLEN)(insn, read_reg(rs1), read_reg(rs2), &bres)) {     \
++            if (rd != 0)                                                             \
++                write_reg(rd, (intx_t)bres);                                         \
++            NEXT_INSN;                                                               \
++        }                                                                            \
++    }
++#else
++#undef BITMANIP_OP
++#define BITMANIP_OP
++#endif
++
+ #define DUP2(F, n)  F(n) F(n + 1)
+ #define DUP4(F, n)  DUP2(F, n) DUP2(F, n + 2)
+ #define DUP8(F, n)  DUP4(F, n) DUP4(F, n + 4)
+@@ -914,6 +1074,7 @@ int no_inline glue(riscv_cpu_interp, XLEN)(RISCVCPUState *s, int n_cycles) {
+                 }
+                 NEXT_INSN;
+             case 0x13:
++                BITMANIP_OP;
+                 funct3 = (insn >> 12) & 7;
+                 imm    = (int32_t)insn >> 20;
+                 switch (funct3) {
+@@ -943,6 +1104,7 @@ int no_inline glue(riscv_cpu_interp, XLEN)(RISCVCPUState *s, int n_cycles) {
+                 NEXT_INSN;
+ #if XLEN >= 64
+             case 0x1b: /* OP-IMM-32 */
++                BITMANIP_OP;
+                 funct3 = (insn >> 12) & 7;
+                 imm    = (int32_t)insn >> 20;
+                 val    = read_reg(rs1);
+@@ -994,6 +1156,7 @@ int no_inline glue(riscv_cpu_interp, XLEN)(RISCVCPUState *s, int n_cycles) {
+                 NEXT_INSN;
+ #endif
+             case 0x33:
++                BITMANIP_OP;
+                 imm  = insn >> 25;
+                 val  = read_reg(rs1);
+                 val2 = read_reg(rs2);
+@@ -1033,6 +1196,7 @@ int no_inline glue(riscv_cpu_interp, XLEN)(RISCVCPUState *s, int n_cycles) {
+                 NEXT_INSN;
+ #if XLEN >= 64
+             case 0x3b: /* OP-32 */
++                BITMANIP_OP;
+                 imm  = insn >> 25;
+                 val  = read_reg(rs1);
+                 val2 = read_reg(rs2);
+diff --git a/include/riscv.h b/include/riscv.h
+index 052d3a2..5255b35 100644
+--- a/include/riscv.h
++++ b/include/riscv.h
+@@ -90,6 +90,7 @@
+ #define MCPUID_C     (1 << ('C' - 'A'))
+ #define MCPUID_X     (1 << ('X' - 'A'))
+ #define MCPUID_V     (1 << ('V' - 'A'))
++#define MCPUID_B     (1 << ('B' - 'A'))
+ 
+ /* mstatus CSR */
+ 
+diff --git a/src/riscv_cpu.cpp b/src/riscv_cpu.cpp
+index 986ed94..5ca37fa 100644
+--- a/src/riscv_cpu.cpp
++++ b/src/riscv_cpu.cpp
+@@ -2225,6 +2225,8 @@ RISCVCPUState *riscv_cpu_init(RISCVMachine *machine, int hartid) {
+     s->plic_enable_irq[0] = 0;
+     s->plic_enable_irq[1] = 0;
+     s->misa |= MCPUID_SUPER | MCPUID_USER | MCPUID_I | MCPUID_M | MCPUID_A;
++    // Zba, Zbb and Zbs
++    s->misa |= MCPUID_B;
+     s->most_recently_written_reg = -1;
+ #if FLEN >= 32
+     s->most_recently_written_fp_reg = -1;
