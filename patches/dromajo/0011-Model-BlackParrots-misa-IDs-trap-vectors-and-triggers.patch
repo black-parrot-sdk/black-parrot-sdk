@@ -1,0 +1,119 @@
+From: BlackParrot SDK
+Subject: [PATCH] Model BlackParrot's misa, ID registers, trap vectors and triggers
+
+Dromajo is BlackParrot's cosimulation model, so it reports what
+BlackParrot implements:
+- no V: riscv_cpu.h sets VLEN 0 to disable it, but the parameter checks
+  after it replaced 0 with the default VLEN, so V stayed on
+- X set in misa: BlackParrot has non-standard extensions
+- mvendorid 0 and marchid 13 (BlackParrot's); cosimulation takes
+  mvendorid, marchid and mimpid from the DUT, like the counters
+- mtvec and stvec in direct mode only (MODE reads 0)
+- no Sdtrig: tselect and the other trigger CSRs are illegal
+---
+diff --git a/include/riscv_cpu.h b/include/riscv_cpu.h
+index 604933d..a46124e 100644
+--- a/include/riscv_cpu.h
++++ b/include/riscv_cpu.h
+@@ -116,11 +116,12 @@ typedef uint128_t fp_uint;
+ #ifndef ELEN
+ #define ELEN ELEN_DEFAULT
+ #endif
+-#if (ELEN < ELEN_MIN || VLEN < ELEN || !IS_PO2(ELEN))
++/* VLEN 0 disables V: only check the parameters of an enabled V */
++#if VLEN > 0 && (ELEN < ELEN_MIN || VLEN < ELEN || !IS_PO2(ELEN))
+ #undef ELEN
+ #define ELEN ELEN_DEFAULT
+ #endif
+-#if (VLEN_MAX < VLEN || VLEN < ELEN || !IS_PO2(VLEN))
++#if VLEN > 0 && (VLEN_MAX < VLEN || VLEN < ELEN || !IS_PO2(VLEN))
+ #undef VLEN
+ #define VLEN VLEN_DEFAULT
+ #endif
+diff --git a/src/dromajo_cosim.cpp b/src/dromajo_cosim.cpp
+index bae87a6..3ec3ea0 100644
+--- a/src/dromajo_cosim.cpp
++++ b/src/dromajo_cosim.cpp
+@@ -126,12 +126,14 @@ static inline void handle_dut_overrides(RISCVCPUState *s, int priv, uint64_t pc,
+     int    reg, offset;
+     size_t size = (insn >> 12) & 3;
+     /* Catch reads from CSR mcycle, ucycle, instret, hpmcounters,
+-     * hpmoverflows, mip, and sip.
++     * hpmoverflows, mip, and sip, and from mvendorid, marchid and mimpid
++     * (they identify the DUT's implementation).
+      * If the destination register is x0 then it is actually a csr-write
+      */
+     if (opcode == 0x73 && rd != 0
+         && (0xB00 <= csrno && csrno < 0xB20 || 0xC00 <= csrno && csrno < 0xC20
+-            || (csrno == 0x344 /* mip */ || csrno == 0x144 /* sip */)))
++            || (csrno == 0x344 /* mip */ || csrno == 0x144 /* sip */)
++            || (0xF11 <= csrno && csrno <= 0xF13)))
+         riscv_set_reg(s, rd, dut_wdata);
+ 
+     /* Catch loads and amo from MMIO space */
+diff --git a/src/riscv_cpu.cpp b/src/riscv_cpu.cpp
+index c0b48c4..986ed94 100644
+--- a/src/riscv_cpu.cpp
++++ b/src/riscv_cpu.cpp
+@@ -1229,6 +1229,10 @@ static int csr_read(RISCVCPUState *s, uint32_t funct3, target_ulong *pval, uint3
+         return -1; /* read-only CSR */
+     if (s->priv < ((csr >> 8) & 3))
+         return -1; /* not enough priviledge */
++    if (csr >= 0x7a0 && csr <= 0x7af) {
++        *pval = 0;
++        return -1; /* BlackParrot has no Sdtrig: the trigger CSRs don't exist */
++    }
+ 
+     if (s->machine->hooks.csr_read)
+         if (!s->machine->hooks.csr_read(s, funct3, csr, pval))
+@@ -1646,10 +1650,8 @@ static int csr_write(RISCVCPUState *s, uint32_t funct3, uint32_t csr, target_ulo
+             s->mie = s->mie & ~mask | val & mask;
+             break;
+         case 0x105:
+-            // enforce 256-byte alignment for vectored interrupts
+-            if (val & 1)
+-                val &= ~255 + 1;
+-            s->stvec = val & ~2;
++            // BlackParrot has direct mode only: MODE reads 0
++            s->stvec = val & ~3;
+             break;
+         case 0x106: s->scounteren = val; break;
+         case 0x140: s->sscratch = val; break;
+@@ -1694,10 +1696,8 @@ static int csr_write(RISCVCPUState *s, uint32_t funct3, uint32_t csr, target_ulo
+             s->mie = s->mie & ~mask | val & mask;
+             break;
+         case 0x305:
+-            // enforce 256-byte alignment for vectored interrupts
+-            if (val & 1)
+-                val &= ~255 + 1;
+-            s->mtvec = val & ((1ull << s->physical_addr_len) - 3);  // mtvec[1] === 0
++            // BlackParrot has direct mode only: MODE reads 0
++            s->mtvec = val & ((1ull << s->physical_addr_len) - 4);
+             break;
+         case 0x306: s->mcounteren = val; break;
+         case 0x320: s->mcountinhibit = val & ~2; break;
+@@ -2242,17 +2242,19 @@ RISCVCPUState *riscv_cpu_init(RISCVMachine *machine, int hartid) {
+ #endif
+     s->misa |= MCPUID_C;
+ 
+-    if (machine->custom_extension)
+-        s->misa |= MCPUID_X;
++    // BlackParrot reports non-standard extensions
++    s->misa |= MCPUID_X;
+ 
+     if (machine->clear_ids) {
+         s->mvendorid = 0;
+         s->marchid   = 0;
+         s->mimpid    = 0;
+     } else {
+-        s->mvendorid = 11 * 128 + 101;  // Esperanto JEDEC number 101 in bank 11 (Change for your own)
+-        s->marchid   = (1ULL << 63) | 2;
+-        s->mimpid    = 1;
++        // BlackParrot: no JEDEC vendor ID, its open-source architecture ID.
++        // Cosimulation takes mimpid (and the others) from the DUT.
++        s->mvendorid = 0;
++        s->marchid   = 13;
++        s->mimpid    = 0;
+     }
+     s->mhartid = hartid;
+ 

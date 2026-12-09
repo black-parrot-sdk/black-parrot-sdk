@@ -1,0 +1,39 @@
+From: BlackParrot SDK
+Subject: [PATCH] Add Zicbom and Zicboz
+
+BlackParrot implements the cache-block operations; upstream Dromajo
+treats them as illegal instructions. cbo.zero zeroes the 64-byte block
+(BlackParrot's cache block) holding rs1; cbo.inval, cbo.clean and
+cbo.flush have no caches to act on.
+---
+diff --git a/include/dromajo_template.h b/include/dromajo_template.h
+index 7e80374..cd8d187 100644
+--- a/include/dromajo_template.h
++++ b/include/dromajo_template.h
+@@ -1439,6 +1439,26 @@ int no_inline glue(riscv_cpu_interp, XLEN)(RISCVCPUState *s, int n_cycles) {
+                     case 1: /* fence.i */
+                         /* all variantions are reserved for future use */
+                         break;
++#if XLEN < 128
++                    case 2: /* Zicbom, Zicboz */
++                        if (rd != 0)
++                            goto illegal_insn;
++                        switch (insn >> 20) {
++                            case 0: /* cbo.inval */
++                            case 1: /* cbo.clean */
++                            case 2: /* cbo.flush */
++                                /* no caches to manage */
++                                break;
++                            case 4: /* cbo.zero: zeroes the 64-byte block holding rs1 */
++                                addr = read_reg(rs1) & ~(target_ulong)63;
++                                for (int i = 0; i < 64; i += 8)
++                                    if (target_write_u64(s, addr + i, 0))
++                                        goto mmu_exception;
++                                break;
++                            default: goto illegal_insn;
++                        }
++                        break;
++#endif
+ #if XLEN >= 128
+                     case 2: /* lq */
+                         imm  = (int32_t)insn >> 20;
