@@ -26,6 +26,20 @@ COPY requirements.txt /opt/venv/
 RUN python3 -m venv $VIRTUAL_ENV && pip install --no-cache-dir -r /opt/venv/requirements.txt \
     && chmod -R a+rX $VIRTUAL_ENV
 
+# Sail, the reference model riscv-arch-test computes expected results with:
+# the release binary of the version riscv-arch-test pins (ARG SAIL_VERSION in
+# its Dockerfile), which the riscv-arch build checks
+ARG SAIL_VERSION=0.17.1
+ARG SAIL_SHA256_x86_64=840cc6e51834ad9ef2906bb96f948aee6d5e18ddbe6d40fc30310c58b9d8893d
+ARG SAIL_SHA256_aarch64=6a322a627bbcb2fb378544521eede90f8a652bc018c41528774196618c9d39d8
+RUN arch=$(uname -m) && \
+    case $arch in x86_64) sha=$SAIL_SHA256_x86_64 ;; aarch64) sha=$SAIL_SHA256_aarch64 ;; *) exit 1 ;; esac && \
+    curl -fsSL -o /tmp/sail.tar.gz \
+        https://github.com/riscv/sail-riscv/releases/download/$SAIL_VERSION/sail-riscv-Linux-$arch.tar.gz && \
+    echo "$sha  /tmp/sail.tar.gz" | sha256sum -c && \
+    mkdir -p /opt/sail && tar -xzf /tmp/sail.tar.gz -C /opt/sail --strip-components=1 && rm /tmp/sail.tar.gz
+ENV PATH=/opt/sail/bin:$PATH
+
 # No user is baked in: run with your own uid/gid (docker run --user, or podman
 # --userns=keep-id) and mount the repo at its own path; see docker/Makefile.
 # HOME must be writable for whatever uid runs the container.
