@@ -144,11 +144,9 @@ skip.yocto               := bp-yocto-layer meta-linux-mainline poky
 sub_patches = $(sort $(shell find $(BP_PATCH_DIR)/$(1) -name '*.patch' 2>/dev/null))
 patch_dirs  = $(sort $(patsubst $(BP_PATCH_DIR)/%/,%,$(dir $(call sub_patches,$(1)))))
 
-# build stamp key: <submodule sha in the index>[-<hash of its patches and of
-# the other files it builds from, inputs.<component>>]
-sha    = $(shell git -C $(TOP) ls-files -s $(dir.$(1)) | cut -d' ' -f2)
-inputs = $(strip $(call sub_patches,$(dir.$(1))) $(inputs.$(1)))
-key    = $(call sha,$(1))$(if $(call inputs,$(1)),-$(shell cat $(call inputs,$(1)) | $(SHA1) | cut -c1-12))
+# build stamp key: <submodule sha in the index>[-<patch hash>]
+sha   = $(shell git -C $(TOP) ls-files -s $(dir.$(1)) | cut -d' ' -f2)
+key   = $(call sha,$(1))$(if $(call sub_patches,$(dir.$(1))),-$(shell cat $(call sub_patches,$(dir.$(1))) | $(SHA1) | cut -c1-12))
 stamp = $(if $(filter $(1),$(TOOLS)),$(BP_TOUCH_DIR),$(BP_RISCV_TOUCH_DIR))/$(1).build.$(call key,$(1))
 
 src = $(TOP)/$(dir.$(1))
@@ -512,10 +510,13 @@ _build.spec2000 _build.spec2006 _build.spec2017: _build.%:
 # that end through the BlackParrot host's finish register. It needs Ruby and
 # Bundler (UDB gems) and uv, and downloads Sail's release binary.
 ARCH_CONFIG  := $(call src,riscv-arch)/config/cores/blackparrot/blackparrot-rv64gcb
-ARCH_EXCLUDE  = $(shell sed -e 's/\#.*//' -e '/^[[:space:]]*$$/d' $(TOP)/config/riscv-arch-test/exclude.txt | paste -sd, -)
+# Test groups that can't be built for BlackParrot: they don't assemble for its
+# memory map (see their entry in riscv-arch-test's config/cores/blackparrot/ci.yaml).
+# The groups that ci.yaml also skips because they fail on BlackParrot are built,
+# so a fix shows up as a pass. After changing this, make rebuild.riscv-arch.
+ARCH_EXCLUDE := Sv_ExceptionsSm_sv39_exceptions,Sv_ExceptionsZaamoSm_sv39_exceptions,Sv_ExceptionsZaamo_sv39_exceptions,Sv_ExceptionsZalrscSm_sv39_exceptions,Sv_ExceptionsZalrsc_sv39_exceptions,Sv_Exceptions_sv39_exceptions
 SAIL_VERSION := 0.17.1
 SAIL_URL      = https://github.com/riscv/sail-riscv/releases/download/$(SAIL_VERSION)/sail-riscv-$(shell uname)-$(shell uname -m).tar.gz
-inputs.riscv-arch = $(TOP)/config/riscv-arch-test/exclude.txt
 _build.riscv-arch: export LC_ALL      := C.UTF-8
 _build.riscv-arch: export LANG        := C.UTF-8
 _build.riscv-arch: export BUNDLE_PATH := $(call wrk,riscv-arch)/bundle
