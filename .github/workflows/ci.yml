@@ -302,13 +302,12 @@ jobs:
         platform: [ubuntu26.04, rhel10]
         sim: [dromajo, spike]
         suite: [bp-tests, bp-multicore, bp-demos, linux, riscv-arch, riscv-dv, riscv-tests, beebs, coremark]
-        # Which simulator runs each suite (as on GitLab): BlackParrot's own
-        # tests on Dromajo, the RISC-V suites on Spike, benchmarks on both
+        # Which simulator runs each suite: BlackParrot's own tests on Dromajo
+        # (multicore and Linux on Spike too), the RISC-V suites on Spike,
+        # benchmarks on both
         exclude:
           - {sim: spike, suite: bp-tests}
-          - {sim: spike, suite: bp-multicore}
           - {sim: spike, suite: bp-demos}
-          - {sim: spike, suite: linux}
           - {sim: dromajo, suite: riscv-arch}
           - {sim: dromajo, suite: riscv-dv}
           - {sim: dromajo, suite: riscv-tests}
