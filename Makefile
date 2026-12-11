@@ -507,15 +507,15 @@ _build.spec2000 _build.spec2006 _build.spec2017: _build.%:
 	$(call install_progs,$*)
 
 # riscv-arch-test (ACT4) generates its tests, compiles them for BlackParrot's
-# configuration (config/riscv-arch-test, kept here), runs each on the Sail
+# configuration (upstream's config/cores/blackparrot), runs each on the Sail
 # reference model and compiles the expected results in: self-checking ELFs
 # that end through the BlackParrot host's finish register. It needs Ruby and
 # Bundler (UDB gems) and uv, and downloads Sail's release binary.
-ARCH_CONFIG  := $(TOP)/config/riscv-arch-test/blackparrot-rv64gcb
+ARCH_CONFIG  := $(call src,riscv-arch)/config/cores/blackparrot/blackparrot-rv64gcb
 ARCH_EXCLUDE  = $(shell sed -e 's/\#.*//' -e '/^[[:space:]]*$$/d' $(TOP)/config/riscv-arch-test/exclude.txt | paste -sd, -)
 SAIL_VERSION := 0.17.1
 SAIL_URL      = https://github.com/riscv/sail-riscv/releases/download/$(SAIL_VERSION)/sail-riscv-$(shell uname)-$(shell uname -m).tar.gz
-inputs.riscv-arch = $(sort $(shell find $(TOP)/config/riscv-arch-test -type f 2>/dev/null))
+inputs.riscv-arch = $(TOP)/config/riscv-arch-test/exclude.txt
 _build.riscv-arch: export LC_ALL      := C.UTF-8
 _build.riscv-arch: export LANG        := C.UTF-8
 _build.riscv-arch: export BUNDLE_PATH := $(call wrk,riscv-arch)/bundle

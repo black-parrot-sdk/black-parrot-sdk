@@ -1,5 +1,5 @@
 # riscv-arch-test (ACT4) self-checking programs for BlackParrot
-# (config/riscv-arch-test), run on Spike in CI.
+# (riscv-arch-test's config/cores/blackparrot), run on Spike in CI.
 #
 # Not listed: programs that fail on standalone Spike because its defaults
 # differ from BlackParrot's configuration, which the ELFs check against
