@@ -4,10 +4,10 @@ Date: Sun, 13 Jul 2025 10:40:28 -0700
 Subject: [PATCH 1/5] Adding BlackParrot
 
 ---
- Makefile                     | 52 ++++++++++++++++++++++++++++++++++++
+ Makefile                     | 54 ++++++++++++++++++++++++++++++++++++++
  src/riscv_asm_program_gen.sv |  9 +++++--
  src/riscv_instr_pkg.sv       |  2 +-
- 3 files changed, 60 insertions(+), 3 deletions(-)
+ 3 files changed, 62 insertions(+), 3 deletions(-)
  create mode 100644 Makefile
 
 diff --git a/Makefile b/Makefile
@@ -15,7 +15,7 @@ new file mode 100644
 index 0000000..42a40eb
 --- /dev/null
 +++ b/Makefile
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,54 @@
 +
 +RISCVDV_TEST_LIST = \
 +   riscv_arithmetic_basic_test \
@@ -54,6 +54,8 @@ index 0000000..42a40eb
 +# riscv-dv kills a generator run after 360 s by default, which slower or busy
 +# machines exceed
 +GEN_TIMEOUT ?= 3600
++# Seeds count up from START_SEED, so every build generates the same programs
++START_SEED ?= 1
 +RUN_PY = $(PYTHON) run.py --target=rv64gc --simulator $(SIMULATOR) -o out/
 +
 +all: $(addprefix generate., $(RISCVDV_TEST_LIST))
@@ -63,7 +65,7 @@ index 0000000..42a40eb
 +	touch $@
 +
 +generate.%: out/.compiled
-+	$(RUN_PY) --so --steps gen,gcc_compile --iterations $(ITERATIONS) --gen_timeout $(GEN_TIMEOUT) --gcc_opts="$(RISCV_GCC_OPTS)" -tn $*
++	$(RUN_PY) --so --steps gen,gcc_compile --iterations $(ITERATIONS) --start_seed $(START_SEED) --gen_timeout $(GEN_TIMEOUT) --gcc_opts="$(RISCV_GCC_OPTS)" -tn $*
 +
 +clean:
 +	rm -rf out*
