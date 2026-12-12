@@ -5,7 +5,8 @@ FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5
 LABEL maintainer="Dan Petrisko <petrisko@cs.washington.edu>"
 
 # Ubuntu tools: the RISC-V toolchain, Spike and Dromajo; Buildroot (Linux);
-# opam for Sail (riscv-arch's reference model)
+# Z3, which Verilator runs to solve riscv-dv's constraints; Ruby and Bundler for
+# riscv-arch-test's UDB gems
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -y && apt-get install -y --no-install-recommends \
         tzdata uuid-dev \
@@ -15,27 +16,29 @@ RUN apt-get update -y && apt-get install -y --no-install-recommends \
         help2man perl make flex libfl-dev bison texinfo gettext \
         libgmp-dev libmpfr-dev libmpc-dev libexpat1-dev zlib1g-dev libssl-dev \
         ccache cmake ninja-build pkg-config device-tree-compiler \
-        opam z3 \
+        z3 ruby ruby-bundler ruby-dev libyaml-dev \
         && apt-get clean && rm -rf /var/lib/apt/lists/*
 
-# Python packages in a venv that any user can run. riscv-arch's build
-# pip-installs riscof into it, so it is writable by everyone.
+# Python packages (requirements.txt) in a venv that any user can run
 ENV VIRTUAL_ENV=/opt/venv
 ENV PATH=$VIRTUAL_ENV/bin:$PATH
 COPY requirements.txt /opt/venv/
 RUN python3 -m venv $VIRTUAL_ENV && pip install --no-cache-dir -r /opt/venv/requirements.txt \
-    && chmod -R a+rwX $VIRTUAL_ENV
+    && chmod -R a+rX $VIRTUAL_ENV
 
-# Sail, which riscv-arch uses to build the sail-riscv reference model. The
-# version must match riscv-arch-test's sail-riscv submodule.
-ARG OCAML_VERSION=4.14.2
-ARG SAIL_VERSION=0.18
-ENV OPAMROOT=/opt/opam OPAMYES=1
-RUN opam init --bare --disable-sandboxing --no-setup && \
-    opam switch create default ocaml-base-compiler.$OCAML_VERSION && \
-    opam install --switch=default sail.$SAIL_VERSION && \
-    opam clean -a -c -s --logs && chmod -R a+rX $OPAMROOT
-ENV PATH=$OPAMROOT/default/bin:$PATH
+# Sail, the reference model riscv-arch-test computes expected results with:
+# the release binary of the version riscv-arch-test pins (ARG SAIL_VERSION in
+# its Dockerfile), which the riscv-arch build checks
+ARG SAIL_VERSION=0.17.1
+ARG SAIL_SHA256_x86_64=840cc6e51834ad9ef2906bb96f948aee6d5e18ddbe6d40fc30310c58b9d8893d
+ARG SAIL_SHA256_aarch64=6a322a627bbcb2fb378544521eede90f8a652bc018c41528774196618c9d39d8
+RUN arch=$(uname -m) && \
+    case $arch in x86_64) sha=$SAIL_SHA256_x86_64 ;; aarch64) sha=$SAIL_SHA256_aarch64 ;; *) exit 1 ;; esac && \
+    curl -fsSL -o /tmp/sail.tar.gz \
+        https://github.com/riscv/sail-riscv/releases/download/$SAIL_VERSION/sail-riscv-Linux-$arch.tar.gz && \
+    echo "$sha  /tmp/sail.tar.gz" | sha256sum -c && \
+    mkdir -p /opt/sail && tar -xzf /tmp/sail.tar.gz -C /opt/sail --strip-components=1 && rm /tmp/sail.tar.gz
+ENV PATH=/opt/sail/bin:$PATH
 
 # No user is baked in: run with your own uid/gid (docker run --user, or podman
 # --userns=keep-id) and mount the repo at its own path; see docker/Makefile.

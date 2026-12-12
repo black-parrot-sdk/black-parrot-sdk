@@ -504,13 +504,37 @@ _build.spec2000 _build.spec2006 _build.spec2017: _build.%:
 	$(MAKE) -C $(call src,$*)
 	$(call install_progs,$*)
 
-_build.riscv-arch: export LC_ALL := en_US.utf-8
-_build.riscv-arch: export LANG   := en_US.utf-8
+# riscv-arch-test (ACT4) generates its tests, compiles them for BlackParrot's
+# configuration (upstream's config/cores/blackparrot), runs each on the Sail
+# reference model and compiles the expected results in: self-checking ELFs
+# that end through the BlackParrot host's finish register. It needs Ruby and
+# Bundler (UDB gems), uv and Sail, which the images (docker/Dockerfile.*) have.
+ARCH_CONFIG  := $(call src,riscv-arch)/config/cores/blackparrot/blackparrot-rv64gcb
+# Test groups that can't be built for BlackParrot: they don't assemble for its
+# memory map (see their entry in riscv-arch-test's config/cores/blackparrot/ci.yaml).
+# The groups that ci.yaml also skips because they fail on BlackParrot are built,
+# so a fix shows up as a pass. After changing this, make rebuild.riscv-arch.
+ARCH_EXCLUDE := Sv_ExceptionsSm_sv39_exceptions,Sv_ExceptionsZaamoSm_sv39_exceptions,Sv_ExceptionsZaamo_sv39_exceptions,Sv_ExceptionsZalrscSm_sv39_exceptions,Sv_ExceptionsZalrsc_sv39_exceptions,Sv_Exceptions_sv39_exceptions
+# The Sail version riscv-arch-test pins in its own Dockerfile; the images'
+# SAIL_VERSION must match it
+ARCH_SAIL     = $(shell sed -n 's/^ARG SAIL_VERSION=//p' $(call src,riscv-arch)/Dockerfile)
+_build.riscv-arch: export LC_ALL      := C.UTF-8
+_build.riscv-arch: export LANG        := C.UTF-8
+_build.riscv-arch: export BUNDLE_PATH := $(call wrk,riscv-arch)/bundle
+_build.riscv-arch: export UV_PROJECT_ENVIRONMENT := $(call wrk,riscv-arch)/venv
+# The image's Python, not .python-version's newer one, which some of the
+# framework's packages have no wheels for yet
+_build.riscv-arch: export UV_PYTHON   := $(PYTHON)
 _build.riscv-arch:
-	$(MAKE) -C $(call src,riscv-arch) all
+	@v=$$(sail_riscv_sim --version 2>/dev/null || true); [ -n "$(ARCH_SAIL)" ] && [ "$$v" = "$(ARCH_SAIL)" ] || \
+		{ echo "riscv-arch needs Sail $(ARCH_SAIL) (sail_riscv_sim) on PATH, found: $${v:-none}." \
+		"Update SAIL_VERSION in docker/Dockerfile.* to match riscv-arch-test's Dockerfile."; exit 1; }
+	$(MAKE) -C $(call src,riscv-arch) MISE= CLEAN_INTERMEDIATES=True \
+		CONFIG_FILES=$(ARCH_CONFIG)/test_config.yaml WORKDIR=$(call wrk,riscv-arch)/work \
+		EXCLUDE_EXTENSIONS=$(ARCH_EXCLUDE)
 	mkdir -p $(call out,riscv-arch)
-	find $(call src,riscv-arch)/work/riscof \( -name "*-01.riscv" -o -name "*-01.signature" \) \
-		-exec cp {} $(call out,riscv-arch) \;
+	find $(call wrk,riscv-arch)/work/$(notdir $(ARCH_CONFIG))/elfs -name '*.elf' \
+		-exec sh -c 'cp "$$1" $(call out,riscv-arch)/$$(basename "$$1" .elf).riscv' sh {} \;
 
 # riscv-dv's generator is a UVM testbench, compiled with Verilator. It needs
 # Verilator features that only riscv-dv's Verilator branch has, so build the

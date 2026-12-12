@@ -2,6 +2,6 @@
 # update arrives as a PR that rebuilds and tests the images.
 # riscv-dv's run.py
 pyyaml==6.0.4
-# riscv-arch pip-installs riscof and its tools into the venv
-setuptools==84.2.1
-wheel==0.48.0
+# riscv-arch-test runs its generators and framework with uv (the version
+# its .mise.toml pins)
+uv==0.13.12

@@ -11,9 +11,9 @@ RUN dnf install -y --setopt=tsflags=nodocs dnf-plugins-core && \
     dnf install -y --setopt=tsflags=nodocs epel-release && \
     dnf clean all
 
-# The RISC-V toolchain, Spike and Dromajo; Buildroot (Linux); Sail
-# (riscv-arch's reference model). No docs or weak dependencies, to keep the
-# image small.
+# The RISC-V toolchain, Spike and Dromajo; Buildroot (Linux); Ruby and
+# Bundler for riscv-arch-test's UDB gems. No docs or weak dependencies, to keep
+# the image small.
 RUN dnf install -y --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
         autoconf automake libtool bash bc binutils bison bzip2 ca-certificates \
         cmake ninja-build cpio curl diffutils dtc expat-devel file findutils flex flex-devel \
@@ -22,33 +22,31 @@ RUN dnf install -y --setopt=install_weak_deps=False --setopt=tsflags=nodocs \
         perl-ExtUtils-MakeMaker perl-FindBin perl-IPC-Cmd perl-Thread-Queue \
         pkgconf-pkg-config procps-ng python3 python3-devel python3-pip rsync sed \
         tar texinfo unzip wget which xxd xz zlib-devel ccache \
+        ruby ruby-devel rubygem-bundler libyaml-devel \
     && dnf clean all && rm -rf /var/cache/dnf
 
-# Python packages in a venv that any user can run. riscv-arch's build
-# pip-installs riscof into it, so it is writable by everyone. EPEL has no Z3,
-# so Sail gets it from PyPI here (z3-solver).
+# Python packages (requirements.txt) in a venv that any user can run. EPEL has
+# no Z3, which Verilator runs to solve riscv-dv's constraints, so it comes from
+# PyPI here (z3-solver).
 ENV VIRTUAL_ENV=/opt/venv
 ENV PATH=$VIRTUAL_ENV/bin:$PATH
 COPY requirements.txt /opt/venv/
 RUN python3 -m venv $VIRTUAL_ENV && pip install --no-cache-dir -r /opt/venv/requirements.txt z3-solver==5.5.0.0 \
-    && chmod -R a+rwX $VIRTUAL_ENV
+    && chmod -R a+rX $VIRTUAL_ENV
 
-# Sail, which riscv-arch uses to build the sail-riscv reference model. The
-# version must match riscv-arch-test's sail-riscv submodule. EPEL has no opam,
-# so use the release binary.
-ARG OPAM_VERSION=2.6.1
-ARG OPAM_SHA256=b533d393a6967150d6ef41cb3d71e147e93ecbabeb59e921aa412c0ae79ebe3d
-ARG OCAML_VERSION=4.14.2
-ARG SAIL_VERSION=0.18
-ENV OPAMROOT=/opt/opam OPAMYES=1
-RUN curl -fsSL -o /usr/local/bin/opam \
-        https://github.com/ocaml/opam/releases/download/$OPAM_VERSION/opam-$OPAM_VERSION-x86_64-linux && \
-    echo "$OPAM_SHA256  /usr/local/bin/opam" | sha256sum -c && chmod +x /usr/local/bin/opam && \
-    opam init --bare --disable-sandboxing --no-setup && \
-    opam switch create default ocaml-base-compiler.$OCAML_VERSION && \
-    opam install --switch=default sail.$SAIL_VERSION && \
-    opam clean -a -c -s --logs && chmod -R a+rX $OPAMROOT
-ENV PATH=$OPAMROOT/default/bin:$PATH
+# Sail, the reference model riscv-arch-test computes expected results with:
+# the release binary of the version riscv-arch-test pins (ARG SAIL_VERSION in
+# its Dockerfile), which the riscv-arch build checks
+ARG SAIL_VERSION=0.17.1
+ARG SAIL_SHA256_x86_64=840cc6e51834ad9ef2906bb96f948aee6d5e18ddbe6d40fc30310c58b9d8893d
+ARG SAIL_SHA256_aarch64=6a322a627bbcb2fb378544521eede90f8a652bc018c41528774196618c9d39d8
+RUN arch=$(uname -m) && \
+    case $arch in x86_64) sha=$SAIL_SHA256_x86_64 ;; aarch64) sha=$SAIL_SHA256_aarch64 ;; *) exit 1 ;; esac && \
+    curl -fsSL -o /tmp/sail.tar.gz \
+        https://github.com/riscv/sail-riscv/releases/download/$SAIL_VERSION/sail-riscv-Linux-$arch.tar.gz && \
+    echo "$sha  /tmp/sail.tar.gz" | sha256sum -c && \
+    mkdir -p /opt/sail && tar -xzf /tmp/sail.tar.gz -C /opt/sail --strip-components=1 && rm /tmp/sail.tar.gz
+ENV PATH=/opt/sail/bin:$PATH
 
 # No user is baked in: run with your own uid/gid (docker run --user, or podman
 # --userns=keep-id) and mount the repo at its own path; see docker/Makefile.
