@@ -1,0 +1,47 @@
+From: BlackParrot SDK
+Subject: [PATCH] Keep the stack frame on a C_JALR call to a sub-program
+
+riscv_jump_instr pops the caller's stack frame before a jump that
+doesn't link, which it detects as rd == ZERO or C_JR. C_JALR links ra but
+has no rd field (has_rd is 0), so its rd says nothing about whether it
+links.
+
+In two BlackParrot SDK CI builds, programs that ran forever on Spike had
+the jump stream's pop right before a C_JALR call from one sub-program to
+another: the caller's frame was popped before the call and again after
+it, and a later return went to address 0. We have not reproduced this
+outside CI, so why rd read as ZERO there is not established.
+
+Only check rd when the instruction has one.
+---
+diff --git a/src/riscv_directed_instr_lib.sv b/src/riscv_directed_instr_lib.sv
+index bafb1bc..5904577 100644
+--- a/src/riscv_directed_instr_lib.sv
++++ b/src/riscv_directed_instr_lib.sv
+@@ -169,22 +169,24 @@ class riscv_jump_instr extends riscv_directed_instr_stream;
+     if (cfg.enable_misaligned_instr) begin
+       // Jump to a misaligned address
+       jump.imm_str = $sformatf("%0d", -imm + 2);
+     end else begin
+       jump.imm_str = $sformatf("%0d", -imm);
+     end
+     // The branch instruction is always inserted right before the jump instruction to avoid
+     // skipping other required instructions like restore stack, load jump base etc.
+     // The purse of adding the branch instruction here is to cover branch -> jump scenario.
+     if(enable_branch) instr = {branch};
+-    // Restore stack before unconditional jump
+-    if((jump.rd == ZERO) || (jump.instr_name == C_JR)) begin
++    // Restore stack before unconditional jump. C_JALR links ra but has no rd
++    // field, so judge it by has_rd: a C_JALR call must keep the caller's
++    // stack frame.
++    if((jump.has_rd && (jump.rd == ZERO)) || (jump.instr_name == C_JR)) begin
+       instr= {stack_exit_instr, instr};
+     end
+     if(jump.instr_name == JAL) begin
+       jump.imm_str = target_program_label;
+     end else begin
+       instr = {la, addi, instr};
+     end
+     mix_instr_stream(instr);
+     instr_list = {instr_list, jump};
+     foreach(instr_list[i]) begin

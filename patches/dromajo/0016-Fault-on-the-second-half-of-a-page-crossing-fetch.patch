@@ -1,0 +1,72 @@
+From: BlackParrot SDK
+Subject: [PATCH] Fetch across a page boundary only for a 32-bit instruction, and fault on its second half
+
+On a TLB miss, a 32-bit instruction whose second half
+faulted reported the first half's address in tval; BlackParrot
+(black-parrot#1352) and Spike report the faulting half's, which
+bp-tests tval_straddle_page_fault checks. A compressed instruction
+in the last halfword of a page also faulted when the next page was
+invalid, although it is not fetched.
+
+---
+diff --git a/src/riscv_cpu.cpp b/src/riscv_cpu.cpp
+index d50b25c..1d33eab 100644
+--- a/src/riscv_cpu.cpp
++++ b/src/riscv_cpu.cpp
+@@ -763,42 +763,50 @@ static no_inline __must_use_result int target_read_insn_slow(RISCVCPUState *s, u
+         /* All of this page has full execute access so we can bypass
+          * the slow PMP checks. */
+         s->tlb_code[tlb_idx].vaddr        = addr & ~PG_MASK;
+         s->tlb_code_paddr_addend[tlb_idx] = paddr - addr;
+         s->tlb_code[tlb_idx].mem_addend   = (uintptr_t)ptr - addr;
+     }
+ 
+     /* check for page crossing */
+     int tlb_idx_cross = ((addr + 2) >> PG_SHIFT) & (TLB_SIZE - 1);
+     if (tlb_idx != tlb_idx_cross && size == 32) {
++        uint32_t data1 = (uint32_t) * ((uint16_t *)ptr);
++        data1          = track_iread(s, addr, paddr, data1, 16);
++
++        /* A compressed instruction ends on this page: the next page is not
++           fetched, and can't fault */
++        if ((data1 & 3) != 3) {
++            *insn = data1;
++            return 0;
++        }
++
++        /* A fault on the second half reports that half's address */
+         target_ulong paddr_cross;
+         int          err = riscv_cpu_get_phys_addr(s, addr + 2, ACCESS_CODE, &paddr_cross);
+         if (err) {
+-            s->pending_tval      = addr;
++            s->pending_tval      = addr + 2;
+             s->pending_exception = err == -1 ? CAUSE_FETCH_PAGE_FAULT : CAUSE_FAULT_FETCH;
+             return -1;
+         }
+ 
+         PhysMemoryRange *pr_cross = get_phys_mem_range_pmp(s, paddr_cross, 2, PMPCFG_X, &pmp_blocked);
+         if (!pr_cross || pmp_blocked || !pr_cross->is_ram) {
+             /* We only allow execution from RAM */
+-            s->pending_tval      = addr;
++            s->pending_tval      = addr + 2;
+             s->pending_exception = CAUSE_FAULT_FETCH;
+             return -1;
+         }
+         uint8_t *ptr_cross = pr_cross->phys_mem + (uintptr_t)(paddr_cross - pr_cross->addr);
+ 
+-        uint32_t data1 = (uint32_t) * ((uint16_t *)ptr);
+         uint32_t data2 = (uint32_t) * ((uint16_t *)ptr_cross);
+-
+-        data1 = track_iread(s, addr, paddr, data1, 16);
+-        data2 = track_iread(s, addr, paddr_cross, data2, 16);
++        data2          = track_iread(s, addr, paddr_cross, data2, 16);
+ 
+         *insn = data1 | (data2 << 16);
+ 
+         return 0;
+     }
+ 
+     if (size == 32) {
+         *insn = (uint32_t) * ((uint32_t *)ptr);
+     } else if (size == 16) {
+         *insn = (uint32_t) * ((uint16_t *)ptr);
