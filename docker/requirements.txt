@@ -4,4 +4,4 @@
 pyyaml==6.0.4
 # riscv-arch-test runs its generators and framework with uv (the version
 # its .mise.toml pins)
-uv==0.13.12
+uv==0.13.14
