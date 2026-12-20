@@ -1,0 +1,140 @@
+From: BlackParrot SDK
+Subject: [PATCH] Hold addresses in xepc, xtval and dpc as BlackParrot does
+
+Patch 0014 kept all 64 bits of xepc and xtval. BlackParrot keeps bits
+W:0 of an address, sign-extended, where W is max(39, physical address
+width): every valid Sv39 and physical address fits. A value that doesn't
+fit is stored as an invalid address instead: bits 63:39 set, bit 38
+clear, bits 37:0 kept. The privileged spec allows any invalid address in
+place of another (never the valid alias in the low bits), and the form
+is the same for every physical address width and for data and fetch
+faults.
+
+BlackParrot's PCs are 39 bits, so a trap at a PC that isn't a sign
+extension of bit 38 (after a jump or return to an address that doesn't
+fit) reports that PC, and a fetch fault's address, in the same invalid
+form. dpc follows the same rule as xepc.
+
+---
+diff --git a/src/riscv_cpu.cpp b/src/riscv_cpu.cpp
+index 1d33eab..1b1ffa2 100644
+--- a/src/riscv_cpu.cpp
++++ b/src/riscv_cpu.cpp
+@@ -65,30 +65,49 @@
+ 
+ #define write_fp_reg(x, val)                     \
+     ({                                           \
+         s->most_recently_written_fp_reg = (x);   \
+         s->fp_reg[x]                    = (val); \
+         s->fs                           = 3;     \
+     })
+ #define read_fp_reg(x) (s->fp_reg[x])
+ 
+ /*
+- * xepc and xtval keep all 64 bits. Boom/Rocket store 49 bits and
+- * sign-extend from bit 48, which turns an invalid address (a jump target
+- * or data address whose upper bits are set) into its valid alias in the
+- * low bits; the privileged spec only allows converting an invalid address
+- * into another invalid one.
++ * BlackParrot's xepc, xtval and dpc keep bits W:0 of an address, sign-extended,
++ * where W is max(39, physical_addr_len): every valid Sv39 and physical address
++ * fits. A value that doesn't fit is stored as an invalid address instead: bits
++ * 63:39 set, bit 38 clear, bits 37:0 kept. The privileged spec allows any
++ * invalid address in place of another; it never turns an invalid address into
++ * its valid alias in the low bits.
++ *
++ * BlackParrot's PCs are 39 bits, so a trap at a PC that isn't a sign extension
++ * of bit 38 (after a jump or return to an address that doesn't fit) reports
++ * that PC, and a fetch fault's address, as the invalid address too.
+  */
+-#define MEPC_TRUNCATE(v)  (v)
+-#define MTVAL_TRUNCATE(v) (v)
+-#define SEPC_TRUNCATE(v)  (v)
+-#define STVAL_TRUNCATE(v) (v)
++static inline uint64_t bp_invalid_addr(uint64_t v) {
++    return 0xffffff8000000000ull | (v & 0x3fffffffffull);
++}
++// v if it is a sign extension of bit (bits - 1), else bp_invalid_addr(v)
++static inline uint64_t bp_fit_addr(uint64_t v, int bits) {
++    int64_t hi = (int64_t)v >> (bits - 1);
++    return (hi == 0 || hi == -1) ? v : bp_invalid_addr(v);
++}
++static inline bool bp_tval_is_fetch_addr(uint64_t cause) {
++    return cause == CAUSE_MISALIGNED_FETCH || cause == CAUSE_FAULT_FETCH || cause == CAUSE_FETCH_PAGE_FAULT;
++}
++#define BP_ADDR_TRUNCATE(v) bp_fit_addr(v, (s->physical_addr_len > 39 ? s->physical_addr_len : 39) + 1)
++#define BP_PC_TRUNCATE(v)   bp_fit_addr(v, 39)
++#define MEPC_TRUNCATE(v)    BP_ADDR_TRUNCATE(v)
++#define MTVAL_TRUNCATE(v)   BP_ADDR_TRUNCATE(v)
++#define SEPC_TRUNCATE(v)    BP_ADDR_TRUNCATE(v)
++#define STVAL_TRUNCATE(v)   BP_ADDR_TRUNCATE(v)
++#define DPC_TRUNCATE(v)     BP_ADDR_TRUNCATE(v)
+ 
+ // PMPADDR CSRs only have 38-bits
+ #define PMPADDR_MASK 0x3fffffffff
+ 
+ #ifdef CONFIG_LOGFILE
+ static FILE *log_file;
+ 
+ void log_vprintf(const char *fmt, va_list ap) {
+     if (!log_file)
+         log_file = fopen("/tmp/riscemu.log", "wb");
+@@ -1754,21 +1773,21 @@ static int csr_write(RISCVCPUState *s, uint32_t funct3, uint32_t csr, target_ulo
+             /* XXX We have a very incomplete implementation of debug mode, only just enough
+                to restore a snapshot and stop counters */
+             mask                = 0x603;  // stopcount and stoptime && also the priv level to return
+             s->dcsr             = s->dcsr & ~mask | val & mask;
+             s->stop_the_counter = s->dcsr & 0x600 != 0;
+             break;
+ 
+         case 0x7b1:
+             if (!s->debug_mode)
+                 goto invalid_csr;
+-            s->dpc = val & (s->misa & MCPUID_C ? ~1 : ~3);
++            s->dpc = DPC_TRUNCATE(val & (s->misa & MCPUID_C ? ~1 : ~3));
+             break;
+ 
+         case 0x7b2:
+             if (!s->debug_mode)
+                 goto invalid_csr;
+             s->dscratch = val;
+             break;
+ 
+         case 0x323:
+         case 0x324:
+@@ -1992,31 +2011,31 @@ static void raise_exception2(RISCVCPUState *s, uint64_t cause, target_ulong tval
+         else
+             deleg = (s->medeleg >> cause) & 1;
+     } else {
+         deleg = 0;
+     }
+ 
+     target_ulong effective_tvec;
+ 
+     if (deleg) {
+         s->scause  = cause;
+-        s->sepc    = SEPC_TRUNCATE(s->pc);
+-        s->stval   = STVAL_TRUNCATE(tval);
++        s->sepc    = SEPC_TRUNCATE(BP_PC_TRUNCATE(s->pc));
++        s->stval   = STVAL_TRUNCATE(bp_tval_is_fetch_addr(cause) ? BP_PC_TRUNCATE(tval) : tval);
+         s->mstatus = (s->mstatus & ~MSTATUS_SPIE) | (!!(s->mstatus & MSTATUS_SIE) << MSTATUS_SPIE_SHIFT);
+         s->mstatus = (s->mstatus & ~MSTATUS_SPP) | (s->priv << MSTATUS_SPP_SHIFT);
+         s->mstatus &= ~MSTATUS_SIE;
+         set_priv(s, PRV_S);
+         effective_tvec = s->stvec;
+     } else {
+         s->mcause = cause;
+-        s->mepc   = MEPC_TRUNCATE(s->pc);
+-        s->mtval  = MTVAL_TRUNCATE(tval);
++        s->mepc   = MEPC_TRUNCATE(BP_PC_TRUNCATE(s->pc));
++        s->mtval  = MTVAL_TRUNCATE(bp_tval_is_fetch_addr(cause) ? BP_PC_TRUNCATE(tval) : tval);
+ 
+         /* When a trap is taken from privilege mode y into privilege
+            mode x, xPIE is set to the value of xIE; xIE is set to 0;
+            and xPP is set to y.
+ 
+            Here x = M, thus MPIE = MIE; MIE = 0; MPP = s->priv
+         */
+ 
+         s->mstatus = (s->mstatus & ~MSTATUS_MPIE) | (!!(s->mstatus & MSTATUS_MIE) << MSTATUS_MPIE_SHIFT);
+ 
