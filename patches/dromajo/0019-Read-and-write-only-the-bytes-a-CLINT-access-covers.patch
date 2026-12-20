@@ -1,0 +1,155 @@
+From: BlackParrot SDK
+Subject: [PATCH] Read and write only the bytes a CLINT access covers
+
+A 32-bit store to the low half of mtimecmp cleared the high half: the
+mask ~0xffffffff is a 32-bit unsigned int, so it was 0. A 64-bit store
+happened to work, because it arrives as two 32-bit writes, low first.
+The rest of the CLINT assumed whole-word accesses too: a byte or
+halfword store to mtimecmp replaced its whole 32-bit half, a byte store
+to bytes 1-3 of msip (or meip/seip) wrote the bit, a sub-word read
+returned the word's low bytes wherever it was, and mtime didn't decode
+at byte offsets.
+
+Every access now covers exactly its bytes: a read returns the bytes at
+its offset, a write to mtimecmp merges its bytes, and only a write of
+byte 0 changes msip, meip or seip. That is how BlackParrot's CLINT
+behaves once its sub-doubleword accesses are fixed (black-parrot#1385,
+#1403). Writes to mtime are unchanged.
+
+---
+diff --git a/src/riscv_machine.cpp b/src/riscv_machine.cpp
+index 1f2dd32..5600fe9 100644
+--- a/src/riscv_machine.cpp
++++ b/src/riscv_machine.cpp
+@@ -189,22 +189,27 @@ static void uart_write(void *opaque, uint32_t offset, uint32_t val, int size_log
+     vm_error("%s: bad write: addr=0x%x v=0x%x\n", __func__, (int)offset, (int)val);
+ }
+ 
+ /* CLINT registers
+  * 0000 msip hart 0
+  * 0004 msip hart 1
+  * 4000 mtimecmp hart 0 lo
+  * 4004 mtimecmp hart 0 hi
+  * 4008 mtimecmp hart 1 lo
+  * 400c mtimecmp hart 1 hi
++ * bff8 mtime
+  * c000 meip hart 0
+  * c008 seip hart 0
++ *
++ * An access reads or writes only the bytes it covers, at any offset: a write
++ * leaves the register's other bytes alone. msip, meip and seip are bit 0, so
++ * only a write of byte 0 changes them.
+  */
+ static void plic_set_irq(void *opaque, int irq_num, int state);
+ 
+ static void clint_init(void *opaque) {
+     RISCVMachine *m = (RISCVMachine *)opaque;
+     for (int hartid = 0; hartid < m->ncpus; ++hartid) {
+         for (int ctx = 0; ctx < 2; ++ctx) {
+             m->cpu_state[hartid]->plic_enable_irq[ctx] = 1;
+         }
+     }
+@@ -213,37 +218,33 @@ static void clint_init(void *opaque) {
+ static uint32_t clint_read(void *opaque, uint32_t offset, int size_log2) {
+     RISCVMachine *m = (RISCVMachine *)opaque;
+     uint32_t      val;
+ 
+     if (0 <= offset && offset < 0x4000) {
+         int hartid = offset >> 2;
+         if (m->ncpus <= hartid) {
+             vm_error("%s: MSIP access for hartid:%d which is beyond ncpus\n", __func__, hartid);
+             val = 0;
+         } else {
+-            val = (riscv_cpu_get_mip(m->cpu_state[hartid]) & MIP_MSIP) != 0;
++            uint32_t msip = (riscv_cpu_get_mip(m->cpu_state[hartid]) & MIP_MSIP) != 0;
++            val           = msip >> ((offset & 3) * 8);
+         }
+-    } else if (offset == 0xbff8) {
++    } else if (0xbff8 <= offset && offset < 0xc000) {
+         uint64_t mtime = m->cpu_state[0]->mcycle / RTC_FREQ_DIV;  // WARNING: mcycle may need to move to RISCVMachine
+-        val            = mtime;
+-    } else if (offset == 0xbffc) {
+-        uint64_t mtime = m->cpu_state[0]->mcycle / RTC_FREQ_DIV;
+-        val            = mtime >> 32;
++        val            = mtime >> ((offset & 7) * 8);
+     } else if (0x4000 <= offset && offset < 0xbff8) {
+         int hartid = (offset - 0x4000) >> 3;
+         if (m->ncpus <= hartid) {
+             vm_error("%s: MSIP access for hartid:%d which is beyond ncpus\n", __func__, hartid);
+             val = 0;
+-        } else if ((offset >> 2) & 1) {
+-            val = m->cpu_state[hartid]->timecmp >> 32;
+         } else {
+-            val = m->cpu_state[hartid]->timecmp;
++            val = m->cpu_state[hartid]->timecmp >> ((offset & 7) * 8);
+         }
+     } else {
+         vm_error("clint_read to unmanaged address CLINT_BASE+0x%x\n", offset);
+         val = 0;
+     }
+ 
+ #ifdef DUMP_CLINT
+     vm_error("clint_read: offset=%x val=%x\n", offset, val);
+ #endif
+ 
+@@ -264,46 +265,50 @@ static void clint_write(void *opaque, uint32_t offset, uint32_t val, int size_lo
+         case 1: val = val & 0xffff; break;
+         case 2: val = val & 0xffffffff; break;
+         case 3:
+         default: break;
+     }
+ 
+     if (0 <= offset && offset < 0x4000) {
+         int hartid = offset >> 2;
+         if (m->ncpus <= hartid) {
+             vm_error("%s: MSIP access for hartid:%d which is beyond ncpus\n", __func__, hartid);
+-        } else if (val & 1)
+-            riscv_cpu_set_mip(m->cpu_state[hartid], MIP_MSIP);
+-        else
+-            riscv_cpu_reset_mip(m->cpu_state[hartid], MIP_MSIP);
++        } else if ((offset & 3) == 0) {
++            if (val & 1)
++                riscv_cpu_set_mip(m->cpu_state[hartid], MIP_MSIP);
++            else
++                riscv_cpu_reset_mip(m->cpu_state[hartid], MIP_MSIP);
++        }
+     } else if (offset == 0xbff8) {
+         uint64_t mtime          = m->cpu_state[0]->mcycle / RTC_FREQ_DIV;  // WARNING: move mcycle to RISCVMachine
+         mtime                   = (mtime & 0xFFFFFFFF00000000L) + val;
+         m->cpu_state[0]->mcycle = mtime * RTC_FREQ_DIV;
+     } else if (offset == 0xbffc) {
+         uint64_t mtime          = m->cpu_state[0]->mcycle / RTC_FREQ_DIV;
+         mtime                   = (mtime & 0x00000000FFFFFFFFL) + ((uint64_t)val << 32);
+         m->cpu_state[0]->mcycle = mtime * RTC_FREQ_DIV;
+     } else if (0x4000 <= offset && offset < 0xbff8) {
+         int hartid = (offset - 0x4000) >> 3;
+         if (m->ncpus <= hartid) {
+             vm_error("%s: MSIP access for hartid:%d which is beyond ncpus\n", __func__, hartid);
+-        } else if ((offset >> 2) & 1) {
+-            m->cpu_state[hartid]->timecmp = (m->cpu_state[hartid]->timecmp & 0xffffffff) | ((uint64_t)val << 32);
+-            riscv_cpu_reset_mip(m->cpu_state[hartid], MIP_MTIP);
+         } else {
+-            m->cpu_state[hartid]->timecmp = (m->cpu_state[hartid]->timecmp & ~0xffffffff) | val;
++            // size_log2 is at most 2: a 64-bit store arrives as two 32-bit writes
++            int      shift                = (offset & 7) * 8;
++            uint64_t mask                 = ((1ull << (8 << size_log2)) - 1) << shift;
++            uint64_t timecmp              = m->cpu_state[hartid]->timecmp;
++            m->cpu_state[hartid]->timecmp = (timecmp & ~mask) | (((uint64_t)val << shift) & mask);
+             riscv_cpu_reset_mip(m->cpu_state[hartid], MIP_MTIP);
+         }
+     } else if (0xc000 <= offset && offset < 0xcffff) {
+-        // ignore emulated high access
+-        if (offset & 0x4) { return; }
++        // only a write of byte 0 changes meip/seip (this also ignores the
++        // high half of a 64-bit store)
++        if (offset & 0x7) { return; }
+         int irq_num = (((offset - 0xc000) >> 3) & 0x1); // 0 M-mode  or 1 S-mode
+         int state = val & 1;
+         printf("PLIC SET IRQ: %x %x\n", offset, val);
+         plic_set_irq(m, irq_num, state);
+     } else {
+         vm_error("clint_write to unmanaged address CLINT_BASE+0x%x\n", offset);
+         val = 0;
+     }
+ 
+ #ifdef DUMP_CLINT
