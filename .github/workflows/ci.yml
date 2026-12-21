@@ -301,10 +301,10 @@ jobs:
       matrix:
         platform: [ubuntu26.04, rhel10]
         sim: [dromajo, spike]
-        suite: [bp-tests, bp-multicore, bp-demos, linux, riscv-arch, riscv-dv, riscv-tests, beebs, coremark]
+        suite: [bp-tests, bp-debug, bp-multicore, bp-demos, linux, riscv-arch, riscv-dv, riscv-tests, beebs, coremark]
         # Which simulator runs each suite: BlackParrot's own tests on Dromajo
-        # (multicore and Linux on Spike too), the RISC-V suites on Spike,
-        # benchmarks on both
+        # (Debug Mode, multicore and Linux on Spike too), the RISC-V suites on
+        # Spike, benchmarks on both
         exclude:
           - {sim: spike, suite: bp-tests}
           - {sim: spike, suite: bp-demos}
