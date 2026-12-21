@@ -1,0 +1,15 @@
+# bp-tests Debug Mode programs on one core, on Dromajo and Spike (BlackParrot's
+# debug interrupt, Dromajo patch 0021, Spike patch 0006)
+bp-tests/debug_csr_m_mode
+bp-tests/debug_halt_s_mode
+bp-tests/mprv_debug_page
+bp-tests/debug_halt_irq
+bp-tests/debug_halt_wfi
+bp-tests/debug_step_addi
+bp-tests/debug_step_wfi
+bp-tests/debug_step_mret
+bp-tests/debug_step_sret
+bp-tests/debug_step_ecall
+bp-tests/debug_step_ecall_deleg
+bp-tests/debug_step_icache_miss
+bp-tests/debug_ebreaku

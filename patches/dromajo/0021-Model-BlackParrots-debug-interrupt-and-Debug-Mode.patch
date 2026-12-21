@@ -1,0 +1,571 @@
+From: BlackParrot SDK
+Subject: [PATCH] Model BlackParrot's debug interrupt and Debug Mode
+
+Dromajo implemented just enough of Debug Mode for its boot ROM: dcsr's
+stopcount, stoptime and prv, dpc, dscratch0 and dret. bp-tests' Debug
+Mode tests use what BlackParrot implements without a Debug Module, and
+Dromajo hung on them:
+
+- A halt request: bit 0 of the CLINT debug register, a level that
+  software sets and clears. Each hart has one at 0xd000 + 8 * hart, so
+  hart 0's is at BlackParrot's 0x0030d000 (each BlackParrot tile has its
+  own CLINT; this one keeps per-hart arrays, as for msip and mtimecmp).
+  It is taken ahead of interrupts and wakes a hart in WFI. A store to
+  0xd000 used to raise meip and seip: the PLIC range check ran to
+  0xcffff.
+- Entry at M privilege at BlackParrot's boot PC (the start of RAM,
+  where the boot ROM's dret goes), on a halt request (cause 3), an
+  ebreak that dcsr.ebreakm, ebreaks or ebreaku sends to Debug Mode
+  (cause 1), or the end of a single step (cause 4). dpc is the next
+  instruction to run and dcsr.prv the mode it runs in.
+- In Debug Mode, no interrupts are taken, an exception changes no CSRs
+  and goes to the boot PC + 8 (an ebreak re-enters at the boot PC), wfi
+  is a nop, and MPRV applies only with dcsr.mprven.
+- With dcsr.step, a dret runs one instruction, or takes one trap, and
+  the hart re-enters Debug Mode. Interrupts are masked while stepping
+  unless dcsr.stepie is set.
+- dret clears MPRV when it resumes below M, as mret and sret do.
+- dcsr's ebreakm, ebreaks, ebreaku, stepie, mprven and step are
+  writable, and dscratch1 exists.
+
+When cosimulating, the halt request is ignored: BlackParrot's
+cosimulation doesn't follow Debug Mode.
+
+diff --git a/include/dromajo_template.h b/include/dromajo_template.h
+index 2627746..f0cb9ef 100644
+--- a/include/dromajo_template.h
++++ b/include/dromajo_template.h
+@@ -420,30 +420,44 @@ int no_inline glue(riscv_cpu_interp, XLEN)(RISCVCPUState *s, int n_cycles) {
+     bool         vm;
+     clear_most_recently_written_vregs(s);
+ #endif
+     int insn_executed               = 0;
+     s->most_recently_written_reg    = -1;
+     s->most_recently_written_fp_reg = -1;
+     s->info                         = ctf_nop;
+ 
+     if (n_cycles == 0)
+         return 0;
++    /* a single step runs one instruction, or takes one trap */
++    if (unlikely(s->single_step == STEP_STEPPING))
++        n_cycles = 1;
+     insn_counter_addend = s->insn_counter + n_cycles;
+ 
++    /* a halt request is taken ahead of interrupts (not when cosimulating:
++       BlackParrot's cosimulation doesn't follow Debug Mode) */
++    if (unlikely(s->halt_request && !s->debug_mode && !s->machine->common.cosim)) {
++        enter_debug_mode(s, DCSR_CAUSE_HALTREQ);
++        --insn_counter_addend;
++        goto done_interp;
++    }
++
+     /* check pending interrupts */
+     if (unlikely(((s->mip & s->mie) != 0) && (s->machine->common.pending_interrupt != -1 || !s->machine->common.cosim))) {
+         if (raise_interrupt(s)) {
+             --insn_counter_addend;
+             goto done_interp;
+         }
+     }
+ 
++    if (unlikely(s->single_step == STEP_STEPPING))
++        s->single_step = STEP_STEPPED;
++
+     s->pending_exception = -1;
+     n_cycles++;
+     /* Note: we assume NULL is represented as a zero number */
+     code_ptr          = NULL;
+     code_end          = NULL;
+     code_to_pc_addend = s->pc;
+ 
+     /* we use a single execution loop to keep a simple control flow
+        for emscripten */
+     for (;;) {
+@@ -454,20 +468,25 @@ int no_inline glue(riscv_cpu_interp, XLEN)(RISCVCPUState *s, int n_cycles) {
+         ++insn_executed;
+ 
+         if (check_triggers(s, MCONTROL_EXECUTE, s->pc))
+             goto exception;
+ 
+         if (unlikely(code_ptr >= code_end)) {
+             uint32_t     tlb_idx;
+             uint16_t     insn_high;
+             target_ulong addr;
+ 
++            if (unlikely(s->halt_request && !s->debug_mode && !s->machine->common.cosim)) {
++                enter_debug_mode(s, DCSR_CAUSE_HALTREQ);
++                goto the_end;
++            }
++
+             /* check pending interrupts */
+             if (unlikely(((s->mip & s->mie) != 0) && (s->machine->common.pending_interrupt != -1 || !s->machine->common.cosim))) {
+                 if (raise_interrupt(s)) {
+                     goto the_end;
+                 }
+             }
+ 
+             addr    = s->pc;
+             tlb_idx = (addr >> PG_SHIFT) & (TLB_SIZE - 1);
+             if (likely(s->tlb_code[tlb_idx].vaddr == (addr & ~PG_MASK))) {
+@@ -1395,22 +1414,22 @@ int no_inline glue(riscv_cpu_interp, XLEN)(RISCVCPUState *s, int n_cycles) {
+                                 if (s->priv == PRV_U)
+                                     goto illegal_insn;
+                                 /* "When TW=1, if WFI is executed in S- mode, and
+                                    it does not complete within an
+                                    implementation-specific, bounded time limit,
+                                    the WFI instruction causes an illegal
+                                    instruction trap." */
+                                 if (s->priv == PRV_S && s->mstatus & MSTATUS_TW)
+                                     goto illegal_insn;
+                                 /* go to power down if no enabled interrupts are
+-                                   pending */
+-                                if (((s->mip & s->mie) == 0)
++                                   pending (a nop in Debug Mode) */
++                                if (!s->debug_mode && ((s->mip & s->mie) == 0)
+                                     && (s->machine->common.pending_interrupt == -1 || !s->machine->common.cosim)) {
+                                     s->power_down_flag = TRUE;
+                                     s->pc              = GET_PC() + 4;
+                                     goto done_interp;
+                                 }
+                                 break;
+                             default:
+                                 if ((imm >> 5) == 0x09) {
+                                     /* sfence.vma */
+                                     if (insn & 0x00007f80)
+@@ -2026,17 +2045,20 @@ done_interp:
+ 
+ the_end:
+     s->insn_counter = GET_INSN_COUNTER();
+     if (!s->stop_the_counter) {
+         int delta = s->insn_counter - insn_counter_start;
+         assert(delta >= 0);
+         s->mcycle += delta;
+         s->minstret += delta;
+     }
+ 
++    if (unlikely(s->single_step == STEP_STEPPED))
++        enter_debug_mode(s, DCSR_CAUSE_STEP);
++
+     return insn_executed;
+ }
+ 
+ #undef uintx_t
+ #undef intx_t
+ #undef XLEN
+ #undef OP_A
+diff --git a/include/riscv_cpu.h b/include/riscv_cpu.h
+index a46124e..07af416 100644
+--- a/include/riscv_cpu.h
++++ b/include/riscv_cpu.h
+@@ -281,20 +281,23 @@ typedef struct RISCVCPUState {
+     target_ulong sscratch;
+     target_ulong sepc;
+     target_ulong scause;
+     target_ulong stval;
+     uint64_t     satp; /* currently 64 bit physical addresses max */
+     uint32_t     scounteren;
+ 
+     target_ulong dcsr;      // Debug CSR 0x7b0 (debug spec only)
+     target_ulong dpc;       // Debug DPC 0x7b1 (debug spec only)
+     target_ulong dscratch;  // Debug dscratch 0x7b2 (debug spec only)
++    target_ulong dscratch1; // Debug dscratch1 0x7b3
++    BOOL         halt_request;  // BlackParrot's debug interrupt (CLINT 0xd000)
++    int          single_step;   // STEP_NONE, STEP_STEPPING (after dret) or STEP_STEPPED
+ 
+     uint32_t plic_enable_irq[2];
+ 
+     /*
+      * "The SC must fail if a store to the reservation set from
+      * another hart can be observed to occur between the LR and SC."
+      *
+      * To achieve this in a scalable and low-overhead way we maintain
+      * a sequence number for global memory and one per reservation.
+      * As long as the reservation tracks the global number, we know no
+diff --git a/src/dromajo_main.cpp b/src/dromajo_main.cpp
+index e97c543..a4d7096 100644
+--- a/src/dromajo_main.cpp
++++ b/src/dromajo_main.cpp
+@@ -491,21 +491,21 @@ static EthernetDevice *slirp_open(void) {
+ 
+ void *dw_apb_uart1;
+ void *dw_apb_uart0;
+ 
+ void dw_apb_uart_poll(void *dw_apb_uart);
+ 
+ BOOL virt_machine_run(RISCVMachine *s, int hartid, int n_cycles) {
+     (void)virt_machine_get_sleep_duration(s, hartid, MAX_SLEEP_TIME);
+ 
+     RISCVCPUState *cpu = s->cpu_state[hartid];
+-    if (riscv_cpu_get_power_down(cpu) && (cpu->mip & cpu->mie) != 0)
++    if (riscv_cpu_get_power_down(cpu) && ((cpu->mip & cpu->mie) != 0 || cpu->halt_request))
+         cpu->power_down_flag = FALSE;
+     if (riscv_cpu_get_power_down(cpu) && !s->common.cosim) {
+         /* A hart waiting in WFI retires nothing, but time (mtime follows
+            mcycle) still passes, so its timer interrupt can wake it */
+         cpu->mcycle += n_cycles;
+     } else {
+         riscv_cpu_interp64(cpu, n_cycles);
+     }
+     if (s->htif_tohost_addr) {
+         uint32_t tohost;
+diff --git a/src/riscv_cpu.cpp b/src/riscv_cpu.cpp
+index 1b1ffa2..87969b7 100644
+--- a/src/riscv_cpu.cpp
++++ b/src/riscv_cpu.cpp
+@@ -95,20 +95,54 @@ static inline bool bp_tval_is_fetch_addr(uint64_t cause) {
+     return cause == CAUSE_MISALIGNED_FETCH || cause == CAUSE_FAULT_FETCH || cause == CAUSE_FETCH_PAGE_FAULT;
+ }
+ #define BP_ADDR_TRUNCATE(v) bp_fit_addr(v, (s->physical_addr_len > 39 ? s->physical_addr_len : 39) + 1)
+ #define BP_PC_TRUNCATE(v)   bp_fit_addr(v, 39)
+ #define MEPC_TRUNCATE(v)    BP_ADDR_TRUNCATE(v)
+ #define MTVAL_TRUNCATE(v)   BP_ADDR_TRUNCATE(v)
+ #define SEPC_TRUNCATE(v)    BP_ADDR_TRUNCATE(v)
+ #define STVAL_TRUNCATE(v)   BP_ADDR_TRUNCATE(v)
+ #define DPC_TRUNCATE(v)     BP_ADDR_TRUNCATE(v)
+ 
++/*
++ * Debug Mode as BlackParrot implements it, without a Debug Module. A halt
++ * request (the CLINT debug register, raised by software), an ebreak that
++ * dcsr.ebreak{m,s,u} sends to Debug Mode, and the end of a single step enter
++ * Debug Mode at M privilege, at BlackParrot's boot PC (16-byte aligned): the
++ * start of RAM, where the boot ROM's dret goes. An exception in Debug Mode
++ * changes no CSRs and goes 8 bytes later; an ebreak there re-enters Debug Mode.
++ */
++#define DCSR_EBREAKM       (1 << 15)
++#define DCSR_EBREAKS       (1 << 13)
++#define DCSR_EBREAKU       (1 << 12)
++#define DCSR_STEPIE        (1 << 11)
++#define DCSR_STOPCOUNT     (1 << 10)
++#define DCSR_STOPTIME      (1 << 9)
++#define DCSR_CAUSE_SHIFT   6
++#define DCSR_CAUSE         (7 << DCSR_CAUSE_SHIFT)
++#define DCSR_MPRVEN        (1 << 4)
++#define DCSR_STEP          (1 << 2)
++#define DCSR_PRV           3
++#define DCSR_CAUSE_EBREAK  1
++#define DCSR_CAUSE_HALTREQ 3
++#define DCSR_CAUSE_STEP    4
++
++#define STEP_NONE     0
++#define STEP_STEPPING 1
++#define STEP_STEPPED  2
++
++static inline target_ulong debug_entry(RISCVCPUState *s) { return s->machine->ram_base_addr & ~(target_ulong)0xf; }
++
++// MPRV applies to loads and stores, in Debug Mode only when dcsr.mprven is set
++static inline bool mprv_active(RISCVCPUState *s) {
++    return (s->mstatus & MSTATUS_MPRV) && (!s->debug_mode || (s->dcsr & DCSR_MPRVEN));
++}
++
+ // PMPADDR CSRs only have 38-bits
+ #define PMPADDR_MASK 0x3fffffffff
+ 
+ #ifdef CONFIG_LOGFILE
+ static FILE *log_file;
+ 
+ void log_vprintf(const char *fmt, va_list ap) {
+     if (!log_file)
+         log_file = fopen("/tmp/riscemu.log", "wb");
+     vfprintf(log_file, fmt, ap);
+@@ -209,21 +243,21 @@ static inline uint64_t track_iread(RISCVCPUState *s, uint64_t vaddr, uint64_t pa
+ bool riscv_cpu_pmp_access_ok(RISCVCPUState *s, uint64_t paddr, size_t size, pmpcfg_t perm) {
+     int priv;
+ 
+     /* rv64mi-p-access expects illegal physical addresses to fail. */
+     if ((uint64_t)paddr >> s->physical_addr_len != 0)
+         return false;
+ 
+     if (!s->machine->pmps)
+         return true;
+ 
+-    if ((s->mstatus & MSTATUS_MPRV) && !(perm & PMPCFG_X)) {
++    if (mprv_active(s) && !(perm & PMPCFG_X)) {
+         /* use previous privilege */
+         priv = (s->mstatus >> MSTATUS_MPP_SHIFT) & 3;
+     } else {
+         priv = s->priv;
+     }
+ 
+     // Check for _any_ bytes from the range overlapping with a PMP
+     // region (we don't support the cases where the PMP region is
+     // smaller than the access).
+     for (int i = 0; i < s->pmp_n; ++i)
+@@ -382,21 +416,21 @@ TARGET_READ_WRITE(128, uint128_t, 4)
+ #define PTE_D_MASK (1 << 7)
+ 
+ /* access = 0: read, 1 = write, 2 = code. Set the exception_pending
+    field if necessary. return 0 if OK, -1 if translation error, -2 if
+    the physical address is illegal. */
+ int riscv_cpu_get_phys_addr(RISCVCPUState *s, target_ulong vaddr, riscv_memory_access_t access, target_ulong *ppaddr) {
+     int          mode, levels, pte_bits, pte_idx, pte_mask, pte_size_log2, xwr, priv;
+     int          need_write, vaddr_shift, i, pte_addr_bits;
+     target_ulong pte_addr, pte, vaddr_mask, paddr;
+ 
+-    if ((s->mstatus & MSTATUS_MPRV) && access != ACCESS_CODE) {
++    if (mprv_active(s) && access != ACCESS_CODE) {
+         /* use previous privilege */
+         priv = (s->mstatus >> MSTATUS_MPP_SHIFT) & 3;
+     } else {
+         priv = s->priv;
+     }
+ 
+     if (priv == PRV_M) {
+         *ppaddr = vaddr;
+         return 0;
+     }
+@@ -1359,20 +1393,26 @@ static int csr_read(RISCVCPUState *s, uint32_t funct3, target_ulong *pval, uint3
+                 goto invalid_csr;
+             val = s->dpc;
+             break;
+ 
+         case 0x7b2:
+             if (!s->debug_mode)
+                 goto invalid_csr;
+             val = s->dscratch;
+             break;
+ 
++        case 0x7b3:
++            if (!s->debug_mode)
++                goto invalid_csr;
++            val = s->dscratch1;
++            break;
++
+         case 0xb00: /* mcycle */
+         case 0xc00: /* cycle */
+             if (!counter_access_ok(s, csr))
+                 goto invalid_csr;
+             val = (int64_t)s->mcycle;
+             break;
+ 
+         case 0xb02: /* minstret */
+         case 0xc02: /* uinstret */
+             if (!counter_access_ok(s, csr))
+@@ -1763,39 +1803,48 @@ static int csr_write(RISCVCPUState *s, uint32_t funct3, uint32_t csr, target_ulo
+         }
+ 
+         case 0x7a2:  // tdata2
+             if (!(s->tdata1[s->tselect] & MCONTROL_DMODE) || s->debug_mode)
+                 s->tdata2[s->tselect] = val;
+             break;
+ 
+         case 0x7b0:
+             if (!s->debug_mode)
+                 goto invalid_csr;
+-            /* XXX We have a very incomplete implementation of debug mode, only just enough
+-               to restore a snapshot and stop counters */
+-            mask                = 0x603;  // stopcount and stoptime && also the priv level to return
++            /* stopcount and stoptime (used to restore a snapshot), and
++               BlackParrot's fields */
++            mask = DCSR_EBREAKM | DCSR_EBREAKS | DCSR_EBREAKU | DCSR_STEPIE | DCSR_STOPCOUNT | DCSR_STOPTIME | DCSR_MPRVEN
++                   | DCSR_STEP | DCSR_PRV;
++            if ((s->dcsr ^ val) & DCSR_MPRVEN)
++                tlb_flush_all(s);
+             s->dcsr             = s->dcsr & ~mask | val & mask;
+             s->stop_the_counter = s->dcsr & 0x600 != 0;
+             break;
+ 
+         case 0x7b1:
+             if (!s->debug_mode)
+                 goto invalid_csr;
+             s->dpc = DPC_TRUNCATE(val & (s->misa & MCPUID_C ? ~1 : ~3));
+             break;
+ 
+         case 0x7b2:
+             if (!s->debug_mode)
+                 goto invalid_csr;
+             s->dscratch = val;
+             break;
+ 
++        case 0x7b3:
++            if (!s->debug_mode)
++                goto invalid_csr;
++            s->dscratch1 = val;
++            break;
++
+         case 0x323:
+         case 0x324:
+         case 0x325:
+         case 0x326:
+         case 0x327:
+         case 0x328:
+         case 0x329:
+         case 0x32a:
+         case 0x32b:
+         case 0x32c:
+@@ -1954,23 +2003,45 @@ static int csr_write(RISCVCPUState *s, uint32_t funct3, uint32_t csr, target_ulo
+     return 0;
+ }
+ 
+ static void set_priv(RISCVCPUState *s, int priv) {
+     if (s->priv != priv) {
+         tlb_flush_all(s);
+         s->priv = priv;
+     }
+ }
+ 
++// dpc is the next instruction to run, and dcsr.prv the mode it runs in
++static void enter_debug_mode(RISCVCPUState *s, int cause) {
++    s->dcsr            = (s->dcsr & ~(target_ulong)(DCSR_CAUSE | DCSR_PRV)) | (cause << DCSR_CAUSE_SHIFT) | s->priv;
++    s->dpc             = DPC_TRUNCATE(BP_PC_TRUNCATE(s->pc));
++    s->debug_mode      = TRUE;
++    s->single_step     = STEP_NONE;
++    s->power_down_flag = FALSE;
++    set_priv(s, PRV_M);
++    tlb_flush_all(s);  // MPRV may stop applying
++    s->pc = debug_entry(s);
++}
++
+ static void raise_exception2(RISCVCPUState *s, uint64_t cause, target_ulong tval) {
+     BOOL deleg;
+ 
++    if (s->debug_mode) {
++        s->pc = debug_entry(s) + (cause == CAUSE_BREAKPOINT ? 0 : 8);
++        return;
++    }
++    if (cause == CAUSE_BREAKPOINT
++        && (s->dcsr & (s->priv == PRV_M ? DCSR_EBREAKM : s->priv == PRV_S ? DCSR_EBREAKS : DCSR_EBREAKU))) {
++        enter_debug_mode(s, DCSR_CAUSE_EBREAK);
++        return;
++    }
++
+ #if defined(DUMP_EXCEPTIONS)
+     const static char *cause_s[] = {
+         "misaligned_fetch",
+         "fault_fetch",
+         "illegal_instruction",
+         "breakpoint",
+         "misaligned_load",
+         "fault_load",
+         "misaligned_store",
+         "fault_store",
+@@ -2089,33 +2160,42 @@ static void handle_mret(RISCVCPUState *s) {
+     }
+ 
+     set_priv(s, mpp);
+     s->pc = s->mepc;
+ }
+ 
+ static void handle_dret(RISCVCPUState *s) {
+     s->stop_the_counter = FALSE;  // Enable counters again
+     s->debug_mode       = FALSE;
+     set_priv(s, s->dcsr & 3);
++    // Resuming below M clears MPRV, as mret and sret do
++    if ((s->dcsr & 3) < PRV_M)
++        s->mstatus &= ~MSTATUS_MPRV;
++    tlb_flush_all(s);  // MPRV may apply again
++    if (s->dcsr & DCSR_STEP)
++        s->single_step = STEP_STEPPING;
+     s->pc = s->dpc;
+ }
+ 
+ static inline uint32_t get_pending_irq_mask(RISCVCPUState *s) {
+     uint32_t pending_ints, enabled_ints;
+ 
+ #ifdef DUMP_INTERRUPTS
+     fprintf(dromajo_stderr, "get_irq_mask: mip=0x%x mie=0x%x mideleg=0x%x\n", s->mip, s->mie, s->mideleg);
+ #endif
+ 
+     pending_ints = s->mip & s->mie;
+     if (pending_ints == 0)
+         return 0;
++    // None in Debug Mode, nor while single stepping unless dcsr.stepie is set
++    if (s->debug_mode || ((s->dcsr & DCSR_STEP) && !(s->dcsr & DCSR_STEPIE)))
++        return 0;
+ 
+     enabled_ints = 0;
+     switch (s->priv) {
+         case PRV_M:
+             if (s->mstatus & MSTATUS_MIE)
+                 enabled_ints = ~s->mideleg;
+             break;
+         case PRV_S:
+             enabled_ints = ~s->mideleg;
+             if (s->mstatus & MSTATUS_SIE)
+diff --git a/src/riscv_machine.cpp b/src/riscv_machine.cpp
+index 5600fe9..1c16865 100644
+--- a/src/riscv_machine.cpp
++++ b/src/riscv_machine.cpp
+@@ -192,20 +192,22 @@ static void uart_write(void *opaque, uint32_t offset, uint32_t val, int size_log
+ /* CLINT registers
+  * 0000 msip hart 0
+  * 0004 msip hart 1
+  * 4000 mtimecmp hart 0 lo
+  * 4004 mtimecmp hart 0 hi
+  * 4008 mtimecmp hart 1 lo
+  * 400c mtimecmp hart 1 hi
+  * bff8 mtime
+  * c000 meip hart 0
+  * c008 seip hart 0
++ * d000 debug hart 0
++ * d008 debug hart 1
+  *
+  * An access reads or writes only the bytes it covers, at any offset: a write
+  * leaves the register's other bytes alone. msip, meip and seip are bit 0, so
+  * only a write of byte 0 changes them.
+  */
+ static void plic_set_irq(void *opaque, int irq_num, int state);
+ 
+ static void clint_init(void *opaque) {
+     RISCVMachine *m = (RISCVMachine *)opaque;
+     for (int hartid = 0; hartid < m->ncpus; ++hartid) {
+@@ -232,20 +234,23 @@ static uint32_t clint_read(void *opaque, uint32_t offset, int size_log2) {
+         uint64_t mtime = m->cpu_state[0]->mcycle / RTC_FREQ_DIV;  // WARNING: mcycle may need to move to RISCVMachine
+         val            = mtime >> ((offset & 7) * 8);
+     } else if (0x4000 <= offset && offset < 0xbff8) {
+         int hartid = (offset - 0x4000) >> 3;
+         if (m->ncpus <= hartid) {
+             vm_error("%s: MSIP access for hartid:%d which is beyond ncpus\n", __func__, hartid);
+             val = 0;
+         } else {
+             val = m->cpu_state[hartid]->timecmp >> ((offset & 7) * 8);
+         }
++    } else if (0xd000 <= offset && offset < 0xe000) {
++        int hartid = (offset - 0xd000) >> 3;
++        val        = (offset & 7) == 0 && hartid < m->ncpus && m->cpu_state[hartid]->halt_request;
+     } else {
+         vm_error("clint_read to unmanaged address CLINT_BASE+0x%x\n", offset);
+         val = 0;
+     }
+ 
+ #ifdef DUMP_CLINT
+     vm_error("clint_read: offset=%x val=%x\n", offset, val);
+ #endif
+ 
+     switch (size_log2) {
+@@ -291,28 +296,36 @@ static void clint_write(void *opaque, uint32_t offset, uint32_t val, int size_lo
+         if (m->ncpus <= hartid) {
+             vm_error("%s: MSIP access for hartid:%d which is beyond ncpus\n", __func__, hartid);
+         } else {
+             // size_log2 is at most 2: a 64-bit store arrives as two 32-bit writes
+             int      shift                = (offset & 7) * 8;
+             uint64_t mask                 = ((1ull << (8 << size_log2)) - 1) << shift;
+             uint64_t timecmp              = m->cpu_state[hartid]->timecmp;
+             m->cpu_state[hartid]->timecmp = (timecmp & ~mask) | (((uint64_t)val << shift) & mask);
+             riscv_cpu_reset_mip(m->cpu_state[hartid], MIP_MTIP);
+         }
+-    } else if (0xc000 <= offset && offset < 0xcffff) {
++    } else if (0xc000 <= offset && offset < 0xd000) {
+         // only a write of byte 0 changes meip/seip (this also ignores the
+         // high half of a 64-bit store)
+         if (offset & 0x7) { return; }
+         int irq_num = (((offset - 0xc000) >> 3) & 0x1); // 0 M-mode  or 1 S-mode
+         int state = val & 1;
+         printf("PLIC SET IRQ: %x %x\n", offset, val);
+         plic_set_irq(m, irq_num, state);
++    } else if (0xd000 <= offset && offset < 0xe000) {
++        // BlackParrot's debug interrupt: bit 0 is the hart's halt request, a
++        // level that holds until software clears it. Each BlackParrot tile has
++        // its own CLINT with this register at 0xd000; here, as for msip and
++        // mtimecmp, each hart has one, and hart 0's is at BlackParrot's address.
++        int hartid = (offset - 0xd000) >> 3;
++        if (hartid < m->ncpus && (offset & 7) == 0)
++            m->cpu_state[hartid]->halt_request = val & 1;
+     } else {
+         vm_error("clint_write to unmanaged address CLINT_BASE+0x%x\n", offset);
+         val = 0;
+     }
+ 
+ #ifdef DUMP_CLINT
+     vm_error("clint_write: offset=%x val=%x\n", offset, val);
+ #endif
+ }
+ 
