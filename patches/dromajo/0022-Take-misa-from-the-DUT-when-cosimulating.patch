@@ -1,0 +1,46 @@
+From: BlackParrot SDK
+Subject: [PATCH] Take misa from the DUT when cosimulating
+
+BlackParrot's misa depends on its configuration (B, C, D and F, M),
+while Dromajo's is fixed by patch 0011. When cosimulating, a read of
+misa now takes the DUT's value, as reads of mvendorid, marchid and
+mimpid already do (patch 0011). Running alone, Dromajo still reports its
+own misa.
+
+---
+diff --git a/src/dromajo_cosim.cpp b/src/dromajo_cosim.cpp
+index 3ec3ea0..963a496 100644
+--- a/src/dromajo_cosim.cpp
++++ b/src/dromajo_cosim.cpp
+@@ -119,28 +119,28 @@ static inline bool is_mmio_load(RISCVCPUState *s, int reg, int offset, size_t si
+  */
+ static inline void handle_dut_overrides(RISCVCPUState *s, int priv, uint64_t pc, uint32_t insn, uint64_t emu_wdata,
+                                         uint64_t dut_wdata) {
+     int    opcode = insn & 0x7f;
+     int    csrno  = insn >> 20;
+     int    rd     = (insn >> 7) & 0x1f;
+     int    rdc    = ((insn >> 2) & 7) + 8;
+     int    reg, offset;
+     size_t size = (insn >> 12) & 3;
+     /* Catch reads from CSR mcycle, ucycle, instret, hpmcounters,
+-     * hpmoverflows, mip, and sip, and from mvendorid, marchid and mimpid
+-     * (they identify the DUT's implementation).
++     * hpmoverflows, mip, and sip, and from misa, mvendorid, marchid and
++     * mimpid (they depend on the DUT's implementation and configuration).
+      * If the destination register is x0 then it is actually a csr-write
+      */
+     if (opcode == 0x73 && rd != 0
+         && (0xB00 <= csrno && csrno < 0xB20 || 0xC00 <= csrno && csrno < 0xC20
+             || (csrno == 0x344 /* mip */ || csrno == 0x144 /* sip */)
+-            || (0xF11 <= csrno && csrno <= 0xF13)))
++            || csrno == 0x301 /* misa */ || (0xF11 <= csrno && csrno <= 0xF13)))
+         riscv_set_reg(s, rd, dut_wdata);
+ 
+     /* Catch loads and amo from MMIO space */
+     if ((opcode == 3 || is_amo(insn)) && rd != 0) {
+         reg    = (insn >> 15) & 0x1f;
+         offset = opcode == 3 ? (int32_t)insn >> 20 : 0;
+     } else if ((insn & 0xE003) == 0x6000 && rdc != 0) {
+         // c.ld  011  uimm[5:3] rs1'[2:0]       uimm[7:6] rd'[2:0] 00
+         reg    = ((insn >> 7) & 7) + 8;
+         offset = get_field1(insn, 10, 3, 5) | get_field1(insn, 5, 6, 7);
