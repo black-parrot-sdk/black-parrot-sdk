@@ -31,6 +31,7 @@ Dromajo hung on them:
 When cosimulating, the halt request is ignored: BlackParrot's
 cosimulation doesn't follow Debug Mode.
 
+---
 diff --git a/include/dromajo_template.h b/include/dromajo_template.h
 index 2627746..f0cb9ef 100644
 --- a/include/dromajo_template.h
@@ -208,14 +209,14 @@ index e97c543..a4d7096 100644
      if (s->htif_tohost_addr) {
          uint32_t tohost;
 diff --git a/src/riscv_cpu.cpp b/src/riscv_cpu.cpp
-index 1b1ffa2..87969b7 100644
+index 1a7ae21..422efb0 100644
 --- a/src/riscv_cpu.cpp
 +++ b/src/riscv_cpu.cpp
-@@ -95,20 +95,54 @@ static inline bool bp_tval_is_fetch_addr(uint64_t cause) {
-     return cause == CAUSE_MISALIGNED_FETCH || cause == CAUSE_FAULT_FETCH || cause == CAUSE_FETCH_PAGE_FAULT;
+@@ -94,20 +94,54 @@ static inline uint64_t bp_sext(uint64_t v, int bits) {
  }
- #define BP_ADDR_TRUNCATE(v) bp_fit_addr(v, (s->physical_addr_len > 39 ? s->physical_addr_len : 39) + 1)
- #define BP_PC_TRUNCATE(v)   bp_fit_addr(v, 39)
+ #define BP_ADDR_W           (s->physical_addr_len > 39 ? s->physical_addr_len : 39)
+ #define BP_ADDR_TRUNCATE(v) bp_fit_addr(v, BP_ADDR_W + 1)
+ #define BP_TVEC_TRUNCATE(v) (bp_sext(v, BP_ADDR_W) & ~3ull)
  #define MEPC_TRUNCATE(v)    BP_ADDR_TRUNCATE(v)
  #define MTVAL_TRUNCATE(v)   BP_ADDR_TRUNCATE(v)
  #define SEPC_TRUNCATE(v)    BP_ADDR_TRUNCATE(v)
@@ -266,7 +267,7 @@ index 1b1ffa2..87969b7 100644
      if (!log_file)
          log_file = fopen("/tmp/riscemu.log", "wb");
      vfprintf(log_file, fmt, ap);
-@@ -209,21 +243,21 @@ static inline uint64_t track_iread(RISCVCPUState *s, uint64_t vaddr, uint64_t pa
+@@ -208,21 +242,21 @@ static inline uint64_t track_iread(RISCVCPUState *s, uint64_t vaddr, uint64_t pa
  bool riscv_cpu_pmp_access_ok(RISCVCPUState *s, uint64_t paddr, size_t size, pmpcfg_t perm) {
      int priv;
  
@@ -289,7 +290,7 @@ index 1b1ffa2..87969b7 100644
      // region (we don't support the cases where the PMP region is
      // smaller than the access).
      for (int i = 0; i < s->pmp_n; ++i)
-@@ -382,21 +416,21 @@ TARGET_READ_WRITE(128, uint128_t, 4)
+@@ -381,21 +415,21 @@ TARGET_READ_WRITE(128, uint128_t, 4)
  #define PTE_D_MASK (1 << 7)
  
  /* access = 0: read, 1 = write, 2 = code. Set the exception_pending
@@ -312,7 +313,7 @@ index 1b1ffa2..87969b7 100644
          *ppaddr = vaddr;
          return 0;
      }
-@@ -1359,20 +1393,26 @@ static int csr_read(RISCVCPUState *s, uint32_t funct3, target_ulong *pval, uint3
+@@ -1358,20 +1392,26 @@ static int csr_read(RISCVCPUState *s, uint32_t funct3, target_ulong *pval, uint3
                  goto invalid_csr;
              val = s->dpc;
              break;
@@ -339,7 +340,7 @@ index 1b1ffa2..87969b7 100644
          case 0xb02: /* minstret */
          case 0xc02: /* uinstret */
              if (!counter_access_ok(s, csr))
-@@ -1763,39 +1803,48 @@ static int csr_write(RISCVCPUState *s, uint32_t funct3, uint32_t csr, target_ulo
+@@ -1762,39 +1802,48 @@ static int csr_write(RISCVCPUState *s, uint32_t funct3, uint32_t csr, target_ulo
          }
  
          case 0x7a2:  // tdata2
@@ -391,7 +392,7 @@ index 1b1ffa2..87969b7 100644
          case 0x32a:
          case 0x32b:
          case 0x32c:
-@@ -1954,23 +2003,45 @@ static int csr_write(RISCVCPUState *s, uint32_t funct3, uint32_t csr, target_ulo
+@@ -1953,23 +2002,45 @@ static int csr_write(RISCVCPUState *s, uint32_t funct3, uint32_t csr, target_ulo
      return 0;
  }
  
@@ -405,7 +406,7 @@ index 1b1ffa2..87969b7 100644
 +// dpc is the next instruction to run, and dcsr.prv the mode it runs in
 +static void enter_debug_mode(RISCVCPUState *s, int cause) {
 +    s->dcsr            = (s->dcsr & ~(target_ulong)(DCSR_CAUSE | DCSR_PRV)) | (cause << DCSR_CAUSE_SHIFT) | s->priv;
-+    s->dpc             = DPC_TRUNCATE(BP_PC_TRUNCATE(s->pc));
++    s->dpc             = DPC_TRUNCATE(s->pc);
 +    s->debug_mode      = TRUE;
 +    s->single_step     = STEP_NONE;
 +    s->power_down_flag = FALSE;
@@ -437,7 +438,7 @@ index 1b1ffa2..87969b7 100644
          "fault_load",
          "misaligned_store",
          "fault_store",
-@@ -2089,33 +2160,42 @@ static void handle_mret(RISCVCPUState *s) {
+@@ -2088,33 +2159,42 @@ static void handle_mret(RISCVCPUState *s) {
      }
  
      set_priv(s, mpp);
