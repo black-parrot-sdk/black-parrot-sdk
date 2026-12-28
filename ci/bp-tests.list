@@ -48,4 +48,5 @@ bp-tests/canonical_boundary_fall
 bp-tests/canonical_boundary_link
 bp-tests/canonical_boundary_straddle
 bp-tests/canonical_boundary_compressed
+bp-tests/canonical_boundary_wrap
 bp-tests/tvec_wide
