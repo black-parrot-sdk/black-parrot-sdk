@@ -33,3 +33,19 @@ bp-tests/gigapage_alignment
 bp-tests/pte_reserved
 bp-tests/counteren_u_mode
 bp-tests/fencei_coherence
+# BlackParrot's forms for addresses in xepc, xtval, dpc and the trap vectors
+# (Dromajo patch 0020)
+bp-tests/tval_upper_bits
+bp-tests/jump_upper_bits
+bp-tests/xret_upper_bits
+bp-tests/xepc_xtval_write
+bp-tests/csr_sweep
+bp-tests/fault_sweep
+bp-tests/jump_pa_above_pc
+bp-tests/ispec_jalr
+bp-tests/canonical_boundary_jump
+bp-tests/canonical_boundary_fall
+bp-tests/canonical_boundary_link
+bp-tests/canonical_boundary_straddle
+bp-tests/canonical_boundary_compressed
+bp-tests/tvec_wide

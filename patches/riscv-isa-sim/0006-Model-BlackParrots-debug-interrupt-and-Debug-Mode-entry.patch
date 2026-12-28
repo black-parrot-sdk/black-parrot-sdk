@@ -1,0 +1,362 @@
+From: BlackParrot SDK
+Subject: [PATCH] Model BlackParrot's debug interrupt and Debug Mode entry
+
+BlackParrot's test harnesses have no Debug Module. Software raises a
+hart's halt request by setting bit 0 of its CLINT debug register
+(0x0030d000), and the hart enters Debug Mode at its boot PC, 16-byte
+aligned; an exception in Debug Mode goes 8 bytes later. bp-tests' Debug
+Mode tests use this, and Spike hung on them.
+
+- The CLINT has a debug register per hart at 0xd000 + 8 * hart. A write
+  of byte 0 sets or clears the hart's halt request, and a read returns
+  it. BlackParrot gives each tile its own CLINT, with the register at
+  0xd000; this CLINT keeps per-hart arrays, as for msip and mtimecmp, so
+  hart 0's is at BlackParrot's address.
+- Without a debugger (remote bitbang), a hart enters Debug Mode at the
+  program's start PC, 16-byte aligned, instead of the debug ROM at
+  0x800, and exceptions in Debug Mode go 8 bytes after it, as 0x808 is
+  to 0x800. With a debugger nothing changes.
+- A halt request is checked wherever interrupts are (before each run of
+  instructions, so also after a trap or an xRET), ahead of them. It was
+  checked once per step() call, so right after a dret the hart took a
+  pending interrupt before halting again.
+- Writing dcsr.mprven flushes the TLB. In Debug Mode it decides whether
+  MPRV applies, so changing it changes the translations the TLB holds,
+  as an MPRV change does; Spike kept using the old ones.
+
+diff --git a/riscv/clint.cc b/riscv/clint.cc
+index 3b44c285..b5889b1a 100644
+--- a/riscv/clint.cc
++++ b/riscv/clint.cc
+@@ -21,27 +21,35 @@ clint_t::clint_t(const simif_t* sim, uint64_t freq_hz, bool real_time)
+ /* 0000 msip hart 0
+  * 0004 msip hart 1
+  * 4000 mtimecmp hart 0 lo
+  * 4004 mtimecmp hart 0 hi
+  * 4008 mtimecmp hart 1 lo
+  * 400c mtimecmp hart 1 hi
+  * bff8 mtime lo
+  * bffc mtime hi
+  * c000 meip hart 0
+  * c008 seip hart 0
++ * d000 debug hart 0
++ * d008 debug hart 1
+  */
+ 
+ #define MSIP_BASE	0x0
+ #define MTIMECMP_BASE	0x4000
+ #define MTIME_BASE	0xbff8
+ #define MEIP_BASE 0xc000
+ #define SEIP_BASE 0xc008
++// BlackParrot's debug interrupt: bit 0 is the hart's halt request, a level
++//   that holds until software clears it. Each BlackParrot tile has its own
++//   CLINT with this register at 0xd000; here, as for msip and mtimecmp, each
++//   hart has one, and hart 0's is at BlackParrot's address.
++#define DEBUG_BASE 0xd000
++#define DEBUG_END  0xe000
+ 
+ bool clint_t::load(reg_t addr, size_t len, uint8_t* bytes)
+ {
+   if (len > 8)
+     return false;
+ 
+   tick(0);
+ 
+   static_assert(MSIP_BASE == 0);
+   if (/* addr >= MSIP_BASE && */ addr < MTIMECMP_BASE) {
+@@ -53,20 +61,25 @@ bool clint_t::load(reg_t addr, size_t len, uint8_t* bytes)
+     const auto hart_id = (addr - MSIP_BASE) / sizeof(msip_t);
+     const msip_t res = sim->get_harts().count(hart_id) && (sim->get_harts().at(hart_id)->state.mip->read() & MIP_MSIP);
+     read_little_endian_reg(res, addr, len, bytes);
+     return true;
+   } else if (addr >= MTIMECMP_BASE && addr < MTIME_BASE) {
+     const auto hart_id = (addr - MTIMECMP_BASE) / sizeof(mtimecmp_t);
+     const mtime_t res = sim->get_harts().count(hart_id) ? mtimecmp[hart_id] : 0;
+     read_little_endian_reg(res, addr, len, bytes);
+   } else if (addr >= MTIME_BASE && addr < MTIME_BASE + sizeof(mtime_t)) {
+     read_little_endian_reg(mtime, addr, len, bytes);
++  } else if (addr >= DEBUG_BASE && addr < DEBUG_END) {
++    const auto hart_id = (addr - DEBUG_BASE) / sizeof(debug_t);
++    const debug_t res = sim->get_harts().count(hart_id)
++      && sim->get_harts().at(hart_id)->halt_request == processor_t::HR_REGULAR;
++    read_little_endian_reg(res, addr, len, bytes);
+   } else if (addr + len <= CLINT_SIZE) {
+     memset(bytes, 0, len);
+   } else {
+     return false;
+   }
+   return true;
+ }
+ 
+ bool clint_t::store(reg_t addr, size_t len, const uint8_t* bytes)
+ {
+@@ -93,20 +106,27 @@ bool clint_t::store(reg_t addr, size_t len, const uint8_t* bytes)
+     if (sim->get_harts().count(hart_id))
+       write_little_endian_reg(&mtimecmp[hart_id], addr, len, bytes);
+   } else if (addr >= MTIME_BASE && addr < MTIME_BASE + sizeof(mtime_t)) {
+     write_little_endian_reg(&mtime, addr, len, bytes);
+   } else if (addr == MEIP_BASE) {
+       meip_t meip = 0;
+       write_little_endian_reg(&meip, addr, len, bytes);
+       for (const auto& [hart_id, hart] : sim->get_harts()) {
+         hart->state.mip->backdoor_write_with_mask(MIP_MEIP, meip & 1 ? MIP_MEIP : 0);
+       }
++  } else if (addr >= DEBUG_BASE && addr < DEBUG_END) {
++    const auto hart_id = (addr - DEBUG_BASE) / sizeof(debug_t);
++    if (addr % sizeof(debug_t) == 0 && sim->get_harts().count(hart_id)) {  // a write of byte 0
++      debug_t debug = 0;
++      write_little_endian_reg(&debug, addr, len, bytes);
++      sim->get_harts().at(hart_id)->halt_request = debug & 1 ? processor_t::HR_REGULAR : processor_t::HR_NONE;
++    }
+   } else if (addr + len <= CLINT_SIZE) {
+     // Do nothing
+   } else {
+     return false;
+   }
+   tick(0);
+   return true;
+ }
+ 
+ void clint_t::tick(reg_t rtc_ticks)
+diff --git a/riscv/csrs.cc b/riscv/csrs.cc
+index 794bdb55..c3c6db36 100644
+--- a/riscv/csrs.cc
++++ b/riscv/csrs.cc
+@@ -1475,20 +1475,24 @@ reg_t dcsr_csr_t::read() const noexcept {
+ bool dcsr_csr_t::unlogged_write(const reg_t val) noexcept {
+   prv = get_field(val, DCSR_PRV);
+   step = get_field(val, DCSR_STEP);
+   // TODO: ndreset and fullreset
+   ebreakm = get_field(val, DCSR_EBREAKM);
+   ebreaks = proc->extension_enabled('S') ? get_field(val, DCSR_EBREAKS) : false;
+   ebreaku = proc->extension_enabled('U') ? get_field(val, DCSR_EBREAKU) : false;
+   ebreakvs = proc->extension_enabled('H') ? get_field(val, CSR_DCSR_EBREAKVS) : false;
+   ebreakvu = proc->extension_enabled('H') ? get_field(val, CSR_DCSR_EBREAKVU) : false;
+   v = proc->extension_enabled('H') ? get_field(val, CSR_DCSR_V) : false;
++  // In Debug Mode, mprven decides whether MPRV applies, so changing it changes
++  //   translations the TLB holds, as an MPRV change does
++  if (get_field(val, CSR_DCSR_MPRVEN) != mprven)
++    proc->get_mmu()->flush_tlb();
+   mprven = get_field(val, CSR_DCSR_MPRVEN);
+   pelp = proc->extension_enabled(EXT_ZICFILP) ?
+          static_cast<elp_t>(get_field(val, DCSR_PELP)) : elp_t::NO_LP_EXPECTED;
+   cetrig = proc->extension_enabled(EXT_SMDBLTRP) ? get_field(val, DCSR_CETRIG) : false;
+   return true;
+ }
+ 
+ void dcsr_csr_t::update_fields(const uint8_t cause, uint8_t ext_cause, const reg_t prv,
+                                const bool v, const elp_t pelp) noexcept {
+   this->cause = cause;
+diff --git a/riscv/devices.h b/riscv/devices.h
+index a2f7ddb2..39386a3a 100644
+--- a/riscv/devices.h
++++ b/riscv/devices.h
+@@ -98,20 +98,21 @@ class clint_t : public abstract_device_t {
+   bool store(reg_t addr, size_t len, const uint8_t* bytes) override;
+   reg_t size() override { return CLINT_SIZE; }
+   void tick(reg_t rtc_ticks) override;
+   uint64_t get_mtimecmp(reg_t hartid) { return mtimecmp[hartid]; }
+   uint64_t get_mtime() { return mtime; }
+  private:
+   typedef uint64_t mtime_t;
+   typedef uint64_t mtimecmp_t;
+   typedef uint32_t msip_t;
+   typedef uint64_t meip_t;
++  typedef uint64_t debug_t;
+   const simif_t* sim;
+   uint64_t freq_hz;
+   bool real_time;
+   uint64_t real_time_ref_secs;
+   uint64_t real_time_ref_usecs;
+   mtime_t mtime;
+   std::map<size_t, mtimecmp_t> mtimecmp;
+ };
+ 
+ #define PLIC_MAX_DEVICES 1024
+diff --git a/riscv/execute.cc b/riscv/execute.cc
+index 97c90de1..1123a37a 100644
+--- a/riscv/execute.cc
++++ b/riscv/execute.cc
+@@ -205,32 +205,34 @@ bool processor_t::slow_path() const
+ {
+   return debug || state.single_step != state.STEP_NONE || state.debug_mode ||
+          log_commits_enabled || histogram_enabled || in_wfi || check_triggers_icount;
+ }
+ 
+ // fetch/decode/execute loop
+ void processor_t::step(size_t n)
+ {
+   mmu_t* _mmu = mmu;
+ 
+-  if (!state.debug_mode) {
+-    if (halt_request == HR_REGULAR) {
+-      enter_debug_mode(DCSR_CAUSE_DEBUGINT, 0);
+-    } else if (halt_request == HR_GROUP) {
+-      enter_debug_mode(DCSR_CAUSE_GROUP, 0);
+-    } else if (halt_on_reset) {
+-      halt_on_reset = false;
+-      enter_debug_mode(DCSR_CAUSE_HALT, 0);
+-    }
+-  }
+-
+   while (n > 0) {
++    // A halt request is checked wherever interrupts are (before each run of
++    //   instructions, so also after a trap or an xRET), ahead of them
++    if (!state.debug_mode) {
++      if (halt_request == HR_REGULAR) {
++        enter_debug_mode(DCSR_CAUSE_DEBUGINT, 0);
++      } else if (halt_request == HR_GROUP) {
++        enter_debug_mode(DCSR_CAUSE_GROUP, 0);
++      } else if (halt_on_reset) {
++        halt_on_reset = false;
++        enter_debug_mode(DCSR_CAUSE_HALT, 0);
++      }
++    }
++
+     size_t instret = 0;
+     reg_t pc = state.pc;
+     state.prv_changed = false;
+     state.v_changed = false;
+ 
+     #define advance_pc() { \
+       if (unlikely(invalid_pc(pc))) { \
+         switch (pc) { \
+           case PC_SERIALIZE_BEFORE: state.serialized = true; break; \
+           case PC_SERIALIZE_AFTER: ++instret; break; \
+diff --git a/riscv/processor.cc b/riscv/processor.cc
+index 80a47d93..edd83190 100644
+--- a/riscv/processor.cc
++++ b/riscv/processor.cc
+@@ -27,21 +27,22 @@
+ # pragma GCC diagnostic ignored "-Wunused-variable"
+ #endif
+ 
+ #undef STATE
+ #define STATE state
+ 
+ processor_t::processor_t(const char* isa_str, const char* priv_str,
+                          const cfg_t *cfg,
+                          simif_t* sim, uint32_t id, bool halt_on_reset,
+                          FILE* log_file, std::ostream& sout_)
+-: debug(false), halt_request(HR_NONE), isa(isa_str, priv_str), cfg(cfg),
++: debug(false), halt_request(HR_NONE), debug_entry(DEBUG_ROM_ENTRY),
++  isa(isa_str, priv_str), cfg(cfg),
+   sim(sim), id(id), xlen(isa.get_max_xlen()),
+   histogram_enabled(false), log_commits_enabled(false),
+   log_file(log_file), sout_(sout_.rdbuf()), halt_on_reset(halt_on_reset),
+   in_wfi(false), check_triggers_icount(false),
+   impl_table(256, false), extension_enable_table(isa.get_extension_table()),
+   last_pc(1), executions(1), TM(cfg->trigger_count)
+ {
+   VU.p = this;
+   TM.proc = this;
+ 
+@@ -359,21 +360,21 @@ const char* processor_t::get_privilege_string() const
+ }
+ 
+ void processor_t::enter_debug_mode(uint8_t cause, uint8_t extcause)
+ {
+   const bool has_zicfilp = extension_enabled(EXT_ZICFILP);
+   state.debug_mode = true;
+   state.dcsr->update_fields(cause, extcause, state.prv, state.v, state.elp);
+   state.elp = elp_t::NO_LP_EXPECTED;
+   set_privilege(PRV_M, false);
+   state.dpc->write(state.pc);
+-  state.pc = DEBUG_ROM_ENTRY;
++  state.pc = debug_entry;
+   in_wfi = false;
+ }
+ 
+ void processor_t::debug_output_log(std::stringstream *s)
+ {
+   if (log_file == stderr) {
+     std::ostream out(sout_.rdbuf());
+     out << s->str(); // handles command line options -d -s -l
+   } else {
+     fputs(s->str().c_str(), log_file); // handles command line option --log
+@@ -391,23 +392,23 @@ void processor_t::take_trap(trap_t& t, reg_t epc)
+       << std::hex << std::setfill('0') << std::setw(max_xlen/4) << zext(epc, max_xlen) << std::endl;
+     if (t.has_tval())
+        s << "core " << std::dec << std::setfill(' ') << std::setw(3) << id
+          << ":           tval 0x" << std::hex << std::setfill('0') << std::setw(max_xlen / 4)
+          << zext(t.get_tval(), max_xlen) << std::endl;
+     debug_output_log(&s);
+   }
+ 
+   if (state.debug_mode) {
+     if (t.cause() == CAUSE_BREAKPOINT) {
+-      state.pc = DEBUG_ROM_ENTRY;
++      state.pc = debug_entry;
+     } else {
+-      state.pc = DEBUG_ROM_TVEC;
++      state.pc = debug_entry + (DEBUG_ROM_TVEC - DEBUG_ROM_ENTRY);
+     }
+     return;
+   }
+ 
+   // By default, trap to M-mode, unless delegated to HS-mode or VS-mode
+   reg_t vsdeleg, hsdeleg;
+   reg_t bit = t.cause();
+   bool curr_virt = state.v;
+   const reg_t interrupt_bit = (reg_t)1 << (max_xlen - 1);
+   bool interrupt = (bit & interrupt_bit) != 0;
+diff --git a/riscv/processor.h b/riscv/processor.h
+index c3d3b033..c7b63a8c 100644
+--- a/riscv/processor.h
++++ b/riscv/processor.h
+@@ -332,20 +332,23 @@ public:
+   // When true, display disassembly of each instruction that's executed.
+   bool debug;
+   // When true, take the slow simulation path.
+   bool slow_path() const;
+   bool halted() const { return state.debug_mode; }
+   enum {
+     HR_NONE,    /* Halt request is inactive. */
+     HR_REGULAR, /* Regular halt request/debug interrupt. */
+     HR_GROUP    /* Halt requested due to halt group. */
+   } halt_request;
++  // Where the hart enters Debug Mode (DEBUG_ROM_ENTRY by default). An
++  //   exception in Debug Mode goes 8 bytes later, as DEBUG_ROM_TVEC is.
++  reg_t debug_entry;
+ 
+   void trigger_updated(const std::vector<triggers::trigger_t *> &triggers);
+ 
+   void set_pmp_num(reg_t pmp_num);
+   void set_pmp_granularity(reg_t pmp_granularity);
+ 
+   const char* get_symbol(uint64_t addr);
+ 
+   void clear_waiting_for_interrupt() { in_wfi = false; };
+   bool is_waiting_for_interrupt() { return in_wfi; };
+diff --git a/riscv/sim.cc b/riscv/sim.cc
+index 2c52c956..95403049 100644
+--- a/riscv/sim.cc
++++ b/riscv/sim.cc
+@@ -369,20 +369,27 @@ bool sim_t::mmio_store(reg_t paddr, size_t len, const uint8_t* bytes)
+     return false;
+   return bus.store(paddr, len, bytes);
+ }
+ 
+ void sim_t::set_rom()
+ {
+   const int reset_vec_size = 8;
+ 
+   reg_t start_pc = cfg->start_pc.value_or(get_entry_point());
+ 
++  // BlackParrot enters Debug Mode at its boot PC, 16-byte aligned. Without a
++  //   debugger (remote bitbang), nothing runs the debug ROM, so the program's
++  //   start is the boot PC.
++  if (!remote_bitbang)
++    for (const auto& [hart_id, hart] : get_harts())
++      hart->debug_entry = start_pc & ~reg_t(0xf);
++
+   uint32_t reset_vec[reset_vec_size] = {
+     0x297,                                      // auipc  t0,0x0
+     0x28593 + (reset_vec_size * 4 << 20),       // addi   a1, t0, &dtb
+     0xf1402573,                                 // csrr   a0, mhartid
+     get_core(0)->get_xlen() == 32 ?
+       0x0182a283u :                             // lw     t0,24(t0)
+       0x0182b283u,                              // ld     t0,24(t0)
+     0x28067,                                    // jr     t0
+     0,
+     (uint32_t) (start_pc & 0xffffffff),
