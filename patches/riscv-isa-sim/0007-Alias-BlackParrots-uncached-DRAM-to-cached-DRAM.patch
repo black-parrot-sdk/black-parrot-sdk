@@ -1,0 +1,66 @@
+From: BlackParrot SDK
+Subject: [PATCH] Alias BlackParrot's uncached DRAM to cached DRAM
+
+BlackParrot's address map has two uncached DRAM regions above cached
+DRAM (0x8000_0000, 2 GB): L1-uncached from 0x1_0000_0000 and L2-uncached
+from 0x1_8000_0000, 2 GB each. Its testbench backs all three with the
+same memory, so an uncached address reaches the same data as the cached
+address at the same offset. Spike had nothing above 4 GB, and an access
+there took an access fault. Each uncached region now aliases cached
+DRAM at the same offset.
+
+---
+diff --git a/riscv/platform.h b/riscv/platform.h
+index e3fdc3c4..bae1fb7b 100644
+--- a/riscv/platform.h
++++ b/riscv/platform.h
+@@ -16,14 +16,19 @@
+ #define PLIC_SIZE          0x01000000
+ #define PLIC_NDEV          31
+ #define PLIC_PRIO_BITS     4
+ #define NS16550_BASE       0x10000000
+ #define NS16550_SIZE       0x100
+ #define NS16550_REG_SHIFT  0
+ #define NS16550_REG_IO_WIDTH 1
+ #define NS16550_INTERRUPT_ID 1
+ #define EXT_IO_BASE       0x100000000
+ #define DRAM_BASE         0x080000000
++// BlackParrot's L1-uncached and L2-uncached DRAM: two regions the size of
++//   cached DRAM, from 0x1_0000_0000 to 0x2_0000_0000
++#define BP_UC_DRAM_BASE   0x100000000
++#define BP_UC_DRAM_END    0x200000000
++#define BP_UC_DRAM_SIZE   0x080000000
+ #define DEBUG_START        0x0
+ #define DEBUG_SIZE         0x1000
+ 
+ #endif
+diff --git a/riscv/sim.cc b/riscv/sim.cc
+index 95403049..3d4b423a 100644
+--- a/riscv/sim.cc
++++ b/riscv/sim.cc
+@@ -416,20 +416,25 @@ void sim_t::set_rom()
+ 
+   rom.insert(rom.end(), dtb.begin(), dtb.end());
+   const int align = 0x1000;
+   rom.resize((rom.size() + align - 1) / align * align);
+ 
+   std::shared_ptr<rom_device_t> boot_rom(new rom_device_t(rom));
+   add_device(DEFAULT_RSTVEC, boot_rom);
+ }
+ 
+ char* sim_t::addr_to_mem(reg_t paddr) {
++  // Each of BlackParrot's uncached DRAM regions aliases cached DRAM, as in
++  //   BlackParrot's testbench
++  if (paddr >= BP_UC_DRAM_BASE && paddr < BP_UC_DRAM_END)
++    paddr = DRAM_BASE + (paddr - BP_UC_DRAM_BASE) % BP_UC_DRAM_SIZE;
++
+   auto page_offset = paddr % PGSIZE;
+   auto page_addr = paddr - page_offset;
+ 
+   if (auto it = addr_to_mem_cache.find(page_addr); it != addr_to_mem_cache.end())
+     return it->second + page_offset;
+ 
+   auto desc = bus.find_device(page_addr, PGSIZE);
+   if (auto mem = dynamic_cast<abstract_mem_t*>(desc.second)) {
+     auto res = mem->contents(page_addr - desc.first);
+     addr_to_mem_cache.insert({page_addr, res});
