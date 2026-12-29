@@ -50,3 +50,5 @@ bp-tests/canonical_boundary_straddle
 bp-tests/canonical_boundary_compressed
 bp-tests/canonical_boundary_wrap
 bp-tests/tvec_wide
+# Its uncached store needs BlackParrot's uncached DRAM alias, which Spike doesn't map
+bp-tests/mc_uncached_store_deadlock 4
