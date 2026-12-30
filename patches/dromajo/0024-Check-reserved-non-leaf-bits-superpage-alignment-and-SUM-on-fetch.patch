@@ -1,0 +1,92 @@
+From: BlackParrot SDK
+Subject: [PATCH] Check reserved non-leaf bits, superpage alignment and SUM on fetch
+
+Three Sv39 walk checks the privileged spec requires, which Dromajo got
+wrong, so it ran accesses that should page-fault:
+- D, A and U are reserved in a non-leaf PTE; a walk that meets one set
+  now faults.
+- A leaf j levels above the bottom must have the low 9j bits of its PPN
+  zero. Dromajo masked only the low j bits, so it missed most misaligned
+  superpages.
+- SUM lets S-mode load and store to U pages but never fetch from them.
+  Dromajo applied SUM to fetches too.
+
+---
+diff --git a/src/riscv_cpu.cpp b/src/riscv_cpu.cpp
+index dde21de..4788251 100644
+--- a/src/riscv_cpu.cpp
++++ b/src/riscv_cpu.cpp
+@@ -470,40 +470,42 @@ int riscv_cpu_get_phys_addr(RISCVCPUState *s, target_ulong vaddr, riscv_memory_a
+         /* Bits 63:54 are reserved (no Svnapot/Svpbmt) and must be zero */
+         if (pte_size_log2 == 3 && (pte >> 54))
+             return -1;
+ 
+         paddr = (pte >> 10) << PG_SHIFT;
+         xwr   = (pte >> 1) & 7;
+         if (xwr != 0) {
+             if (xwr == 2 || xwr == 6)
+                 return -1;
+ 
+-            /* priviledge check */
++            /* priviledge check: SUM lets S-mode load and store to U pages,
++               never fetch from them */
+             if (priv == PRV_S) {
+-                if ((pte & PTE_U_MASK) && !(s->mstatus & MSTATUS_SUM))
++                if ((pte & PTE_U_MASK) && (access == ACCESS_CODE || !(s->mstatus & MSTATUS_SUM)))
+                     return -1;
+             } else {
+                 if (!(pte & PTE_U_MASK))
+                     return -1;
+             }
+             /* protection check */
+             /* MXR allows read access to execute-only pages */
+             if (s->mstatus & MSTATUS_MXR)
+                 xwr |= (xwr >> 2);
+ 
+             if (((xwr >> access) & 1) == 0)
+                 return -1;
+ 
+-            /* 6. Check for misaligned superpages */
+-            unsigned ppn = pte >> 10;
+-            int      j   = levels - 1 - i;
+-            if (((1 << j) - 1) & ppn)
++            /* 6. Check for misaligned superpages: a leaf j levels up maps
++               2^(9j) pages, so the low 9j bits of its PPN must be zero */
++            target_ulong ppn = pte >> 10;
++            int          j   = levels - 1 - i;
++            if (ppn & (((target_ulong)1 << (pte_bits * j)) - 1))
+                 return -1;
+ 
+             /*
+               RISC-V Priv. Spec 1.11 (draft) Section 4.3.1 offers two
+               ways to handle the A and D TLB flags.  Spike uses the
+               software managed approach whereas DROMAJO used to manage
+               them (causing far fewer exceptions).
+             */
+             if (CONFIG_SW_MANAGED_A_AND_D) {
+                 if (!(pte & PTE_A_MASK))
+@@ -525,20 +527,24 @@ int riscv_cpu_get_phys_addr(RISCVCPUState *s, target_ulong vaddr, riscv_memory_a
+                     if (fail)
+                         return -2;
+                 }
+             }
+ 
+             vaddr_mask = ((target_ulong)1 << vaddr_shift) - 1;
+             *ppaddr    = paddr & ~vaddr_mask | vaddr & vaddr_mask;
+             return 0;
+         }
+ 
++        /* D, A and U are reserved in a non-leaf PTE */
++        if (pte & (PTE_D_MASK | PTE_A_MASK | PTE_U_MASK))
++            return -1;
++
+         pte_addr = paddr;
+     }
+ 
+     return -1;
+ }
+ 
+ /* Zicbom: cbo.clean, cbo.flush and cbo.inval are permitted whenever a load
+    is, so their address translates as a load's; a fault is a store/AMO fault
+    with the address in tval. Dromajo has no caches, so a permitted op does
+    nothing. Return 0 if permitted, != 0 if exception */
