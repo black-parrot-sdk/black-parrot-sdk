@@ -480,15 +480,13 @@ _build.riscv-tests:
 	$(MAKE) -C $(call wrk,riscv-tests) benchmarks
 	$(call install_progs,riscv-tests,$(call wrk,riscv-tests))
 
-# VPATH finds the toolchain's libraries, a hack inspired by
-# https://patchwork.ozlabs.org/project/buildroot/patch/1539902241-10211-1-git-send-email-sergio.prado@e-labworks.com/
 # The benchmarks build in place, as extensionless executables under src/.
+# (-perm, as macOS's find has no -executable)
+_build.beebs: export CROSS_COMPILE := $(PLATFORM_TRIPLE)-
 _build.beebs:
-	cd $(call src,beebs) && ./configure --host=riscv64 --with-board=none \
-		--with-chip=generic --with-gnu-ld --with-pic
-	$(MAKE) -C $(call src,beebs) all VPATH=$(BP_INSTALL_DIR)/$(PLATFORM_TRIPLE)/lib/
+	$(MAKE) -C $(call src,beebs) -f bp_makefile all
 	mkdir -p $(call out,beebs)
-	find $(call src,beebs)/src -type f -executable -not -name '*.*' \
+	find $(call src,beebs)/src -type f -perm -u+x -not -name '*.*' \
 		-exec sh -c 'mv "$$1" $(call out,beebs)/$$(basename "$$1").riscv' sh {} \;
 
 _build.coremark: export PORT_CC       := $(PLATFORM_TRIPLE)-gcc

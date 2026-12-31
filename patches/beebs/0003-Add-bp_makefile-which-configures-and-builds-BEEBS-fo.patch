@@ -1,0 +1,41 @@
+From fed9055d7b06885e156397a635e732c4e58c83b7 Mon Sep 17 00:00:00 2001
+From: Dan Ruelas-Petrisko <petrisko.bsg@gmail.com>
+Date: Thu, 31 Dec 2026 10:12:19 -0800
+Subject: [PATCH] Add bp_makefile, which configures and builds BEEBS for
+ BlackParrot
+
+It holds the steps the SDK's Makefile ran, and archives with the RISC-V ar and ranlib.
+---
+ bp_makefile | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
+ create mode 100644 bp_makefile
+
+diff --git a/bp_makefile b/bp_makefile
+new file mode 100644
+index 0000000..cdec50c
+--- /dev/null
++++ b/bp_makefile
+@@ -0,0 +1,20 @@
++# Builds BEEBS for BlackParrot, in place: make -f bp_makefile
++#
++# Defaults for building in this directory of black-parrot-sdk. The SDK's
++# top-level Makefile exports its own settings, which win over these.
++BP_DIR         ?= $(abspath $(CURDIR)/..)
++BP_INSTALL_DIR ?= $(BP_DIR)/install
++CROSS_COMPILE  ?= riscv64-unknown-elf-
++export PATH    := $(BP_INSTALL_DIR)/bin:$(PATH)
++
++.PHONY: all
++
++# AR and RANLIB: --host=riscv64 has no tools of its own, so configure falls
++# back to the host's, and macOS's leave the RISC-V objects out of the archives.
++#
++# VPATH finds the toolchain's libraries, a hack inspired by
++# https://patchwork.ozlabs.org/project/buildroot/patch/1539902241-10211-1-git-send-email-sergio.prado@e-labworks.com/
++all:
++	./configure --host=riscv64 --with-board=none --with-chip=generic \
++		--with-gnu-ld --with-pic AR=$(CROSS_COMPILE)ar RANLIB=$(CROSS_COMPILE)ranlib
++	$(MAKE) -f Makefile all VPATH=$(BP_INSTALL_DIR)/riscv64-unknown-elf/lib/
+-- 
+2.50.1 (Apple Git-155)
+
