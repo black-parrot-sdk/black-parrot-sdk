@@ -1,0 +1,164 @@
+From: BlackParrot SDK
+Subject: [PATCH] Model each BlackParrot tile's CLINT
+
+Each BlackParrot tile has its own CLINT, 0x1000000 apart, which holds one
+hart's registers. Spike had tile 0's, with the other harts' registers in it
+as in the standard CLINT, and an access to another tile's trapped.
+
+Now hart n's registers are also at CLINT_BASE + n * 0x1000000, except for
+hart 12, where Spike's PLIC is. The standard layout still works. mtime and
+the external interrupt lines remain shared between the harts.
+
+---
+diff --git a/riscv/clint.cc b/riscv/clint.cc
+index b5889b1a..e5f3a6bb 100644
+--- a/riscv/clint.cc
++++ b/riscv/clint.cc
+@@ -122,20 +122,50 @@ bool clint_t::store(reg_t addr, size_t len, const uint8_t* bytes)
+     }
+   } else if (addr + len <= CLINT_SIZE) {
+     // Do nothing
+   } else {
+     return false;
+   }
+   tick(0);
+   return true;
+ }
+ 
++// The offset in clint_t of a tile's register. mtime and the external interrupt
++// lines are shared. The low word of msip's dword is the register.
++bool tile_clint_t::translate(reg_t* addr, size_t* len)
++{
++  if (*addr < 4) {
++    *addr += 4 * hart_id;
++    *len = std::min(*len, size_t(4));
++  } else if ((*addr >= MTIMECMP_BASE && *addr < MTIMECMP_BASE + 8) || (*addr >= DEBUG_BASE && *addr < DEBUG_BASE + 8)) {
++    *addr += 8 * hart_id;
++  } else {
++    return *addr >= MTIME_BASE && *addr <= SEIP_BASE;
++  }
++  return true;
++}
++
++bool tile_clint_t::load(reg_t addr, size_t len, uint8_t* bytes)
++{
++  if (len > 8)
++    return false;
++  memset(bytes, 0, len);
++  return !translate(&addr, &len) || clint->load(addr, len, bytes);
++}
++
++bool tile_clint_t::store(reg_t addr, size_t len, const uint8_t* bytes)
++{
++  if (len > 8)
++    return false;
++  return !translate(&addr, &len) || clint->store(addr, len, bytes);
++}
++
+ void clint_t::tick(reg_t rtc_ticks)
+ {
+   if (real_time) {
+    struct timeval now;
+    uint64_t diff_usecs;
+ 
+    gettimeofday(&now, NULL);
+    diff_usecs = ((now.tv_sec - real_time_ref_secs) * 1000000) + (now.tv_usec - real_time_ref_usecs);
+    mtime = diff_usecs * freq_hz / 1000000;
+   } else {
+diff --git a/riscv/devices.h b/riscv/devices.h
+index 39386a3a..1a79389a 100644
+--- a/riscv/devices.h
++++ b/riscv/devices.h
+@@ -108,20 +108,35 @@ class clint_t : public abstract_device_t {
+   typedef uint64_t debug_t;
+   const simif_t* sim;
+   uint64_t freq_hz;
+   bool real_time;
+   uint64_t real_time_ref_secs;
+   uint64_t real_time_ref_usecs;
+   mtime_t mtime;
+   std::map<size_t, mtimecmp_t> mtimecmp;
+ };
+ 
++// Each BlackParrot tile has its own CLINT, TILE_SIZE apart, which holds one
++// hart's registers at the offsets of hart 0's in clint_t. clint_t is tile 0's,
++// and this finds another tile's registers in there.
++class tile_clint_t : public abstract_device_t {
++ public:
++  tile_clint_t(std::shared_ptr<clint_t> clint, size_t hart_id) : clint(clint), hart_id(hart_id) {}
++  bool load(reg_t addr, size_t len, uint8_t* bytes) override;
++  bool store(reg_t addr, size_t len, const uint8_t* bytes) override;
++  reg_t size() override { return CLINT_SIZE; }
++ private:
++  bool translate(reg_t* addr, size_t* len);
++  std::shared_ptr<clint_t> clint;
++  size_t hart_id;
++};
++
+ #define PLIC_MAX_DEVICES 1024
+ 
+ struct plic_context_t {
+   plic_context_t(processor_t* proc, bool mmode)
+     : proc(proc), mmode(mmode)
+   {}
+ 
+   processor_t *proc;
+   bool mmode;
+ 
+diff --git a/riscv/platform.h b/riscv/platform.h
+index e3fdc3c4..5d7a9b9e 100644
+--- a/riscv/platform.h
++++ b/riscv/platform.h
+@@ -1,20 +1,21 @@
+ // See LICENSE for license details.
+ #ifndef _RISCV_PLATFORM_H
+ #define _RISCV_PLATFORM_H
+ 
+ #define DEFAULT_KERNEL_BOOTARGS "console=ttyS0 earlycon"
+ #define DEFAULT_RSTVEC     0x00001000
+ #define DEFAULT_ISA        "rv64imafdc_zicntr_zihpm_zba_zbb_zbs"
+ #define DEFAULT_PRIV       "MSU"
+ #define CLINT_BASE         0x00300000
+ #define CLINT_SIZE         0x000c0000
++#define TILE_SIZE          0x01000000
+ #define HOST_BASE          0x100000
+ #define HOST_SIZE          0x0F0000
+ #define BP_CFG_BASE        0x200000
+ #define BP_CFG_SIZE        0x0F0000
+ #define PLIC_BASE          0x0c000000
+ #define PLIC_SIZE          0x01000000
+ #define PLIC_NDEV          31
+ #define PLIC_PRIO_BITS     4
+ #define NS16550_BASE       0x10000000
+ #define NS16550_SIZE       0x100
+diff --git a/riscv/sim.cc b/riscv/sim.cc
+index 95403049..ed41b7ce 100644
+--- a/riscv/sim.cc
++++ b/riscv/sim.cc
+@@ -250,20 +250,26 @@ sim_t::sim_t(const cfg_t *cfg, bool halted,
+     reg_t device_base = 0;
+     abstract_device_t* device = factory->parse_from_fdt(fdt, this, &device_base, sargs);
+     if (device) {
+       assert(device_base);
+       std::shared_ptr<abstract_device_t> dev_ptr(device);
+       add_device(device_base, dev_ptr);
+ 
+       if (dynamic_cast<clint_t*>(&*dev_ptr)) {
+         assert(!clint);
+         clint = std::static_pointer_cast<clint_t>(dev_ptr);
++        for (const auto& [hart_id, hart] : harts) {
++          reg_t base = device_base + hart_id * TILE_SIZE;
++          // Spike's PLIC is where tile 12 would be
++          if (hart_id != 0 && (base + CLINT_SIZE <= PLIC_BASE || base >= PLIC_BASE + PLIC_SIZE))
++            add_device(base, std::make_shared<tile_clint_t>(clint, hart_id));
++        }
+       }
+ 
+       if (dynamic_cast<plic_t*>(&*dev_ptr)) {
+         assert(!plic);
+         plic = std::static_pointer_cast<plic_t>(dev_ptr);
+       }
+ 
+       if (dynamic_cast<host_t*>(&*dev_ptr)) {
+         assert(!host);
+         host = std::static_pointer_cast<host_t>(dev_ptr);
