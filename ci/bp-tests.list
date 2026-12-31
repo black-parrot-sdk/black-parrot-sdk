@@ -50,5 +50,47 @@ bp-tests/canonical_boundary_straddle
 bp-tests/canonical_boundary_compressed
 bp-tests/canonical_boundary_wrap
 bp-tests/tvec_wide
+bp-tests/amo_interrupt
+bp-tests/cbo_complete
+bp-tests/cbo_dirty_line
+bp-tests/cbo_perm
+bp-tests/dcache_lrsc_hum
+bp-tests/eaddr_fault
+bp-tests/epc
+bp-tests/execute_dynamic_instruction
+bp-tests/fcvt_long_rounding
+bp-tests/fcvt_snan_nv
+bp-tests/fflags_rd_x0
+bp-tests/fp_reserved_rm
+bp-tests/fs_dirty_fp_load
+bp-tests/hpm_counters_m_mode
+bp-tests/icache_redirect_stale
+bp-tests/instr_fault_mtval
+bp-tests/instr_fault_stval
+bp-tests/instret_smode
+bp-tests/instret_smode_deny
+bp-tests/jalr_illegal
+bp-tests/l2_cache_ops
+bp-tests/m_external_interrupt
+bp-tests/minstret_read_hazard
+bp-tests/misaligned_fault
+bp-tests/misaligned_instructions_advanced_jumps
+bp-tests/misaligned_instructions_basic_jumps
+bp-tests/misaligned_instructions_virtual_memory
+bp-tests/misaligned_ldst
+bp-tests/mstatus_legalization
+bp-tests/pmp_csr_disabled_illegal
+bp-tests/pte_ppn_oob
+bp-tests/pte_valid_nonleaf
+bp-tests/readonly
+bp-tests/reserved_encodings
+bp-tests/satp_supported_modes
+bp-tests/scause_code_width
+bp-tests/tval_compressed_illegal
+bp-tests/tval_straddle_page_fault
+bp-tests/uncached_mode
+bp-tests/wfi
+# Sv39 page-walk checks (Dromajo patch 0024)
+bp-tests/mem_fault_fuzz
 # Its uncached store needs BlackParrot's uncached DRAM alias, which Spike doesn't map
 bp-tests/mc_uncached_store_deadlock 4
