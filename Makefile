@@ -1,9 +1,11 @@
 ## black-parrot-sdk: builds the BlackParrot host tools (simulators and RISC-V
 ## toolchains) and RISC-V programs (tests, benchmarks, Linux).
 ##
-## Each component builds from a submodule. A build is stamped with its
-## submodule SHA and a hash of its patches (patches/<submodule>/**/*.patch), so
-## bumping a submodule or editing a patch rebuilds it. Patches are applied in
+## Each component builds from a submodule, or (linux, zephyr, yocto) from a
+## directory of this repo and the upstream submodules in it. A build is stamped
+## with its submodule SHAs and hashes of their patches
+## (patches/<submodule>/**/*.patch) and of its files in this repo, so bumping a
+## submodule or editing a patch or a file rebuilds it. Patches are applied in
 ## place, in the submodule checkouts (see `prepare` below).
 
 # Apple's /usr/bin/make is GNU make 3.81; Homebrew's make installs as gmake
@@ -105,7 +107,8 @@ TOOLS := dromajo spike gnudramfs gnulinux libgloss libperch
 PROGS := bedrock bootrom lwip wolfssllib bp-demos bp-tests riscv-tests beebs coremark \
 	spec2000 spec2006 spec2017 riscv-arch riscv-dv linux yocto zephyr wolfssl
 
-# submodule each component builds from
+# directory each component builds from: a submodule, unless subs.<component>
+# below lists the submodules
 dir.dromajo     := dromajo
 dir.spike       := riscv-isa-sim
 dir.gnudramfs   := riscv-gnu-toolchain
@@ -131,22 +134,35 @@ dir.yocto       := yocto
 dir.zephyr      := zephyr
 dir.wolfssl     := wolfssl
 
+# components whose directory is part of this repo: the upstream submodules they
+# build, and any files they use from outside that directory
+subs.linux  := linux/buildroot linux/opensbi
+subs.zephyr := zephyr/zephyr
+subs.yocto  := yocto/bitbake yocto/openembedded-core linux/opensbi
+uses.yocto  := linux/gendts.py
+subs = $(or $(subs.$(1)),$(dir.$(1)))
+
 # components built first
 deps.bootrom := bedrock
 
 # nested submodules not checked out (riscv-gnu-toolchain checks out the ones
 # a build needs itself)
 skip.riscv-gnu-toolchain := dejagnu newlib pk qemu musl spike llvm uclibc-ng
-skip.yocto               := bp-yocto-layer meta-linux-mainline poky
 
 # patches for a submodule (nested directories hold patches for nested
-# submodules, e.g. patches/linux/opensbi), and the directories they apply in
+# submodules), and the directories they apply in
 sub_patches = $(sort $(shell find $(BP_PATCH_DIR)/$(1) -name '*.patch' 2>/dev/null))
 patch_dirs  = $(sort $(patsubst $(BP_PATCH_DIR)/%/,%,$(dir $(call sub_patches,$(1)))))
 
-# build stamp key: <submodule sha in the index>[-<patch hash>]
-sha   = $(shell git -C $(TOP) ls-files -s $(dir.$(1)) | cut -d' ' -f2)
-key   = $(call sha,$(1))$(if $(call sub_patches,$(dir.$(1))),-$(shell cat $(call sub_patches,$(dir.$(1))) | $(SHA1) | cut -c1-12))
+# submodule key: <submodule sha in the index>[-<patch hash>]
+sha     = $(shell git -C $(TOP) ls-files -s $(1) | cut -d' ' -f2)
+sub_key = $(call sha,$(1))$(if $(call sub_patches,$(1)),-$(shell cat $(call sub_patches,$(1)) | $(SHA1) | cut -c1-12))
+# hash of a component's files in this repo as they are now, committed or not
+own_key = $(shell cd $(TOP) && git ls-files -co --exclude-standard -- $(dir.$(1)) $(uses.$(1)) \
+	| while read -r f; do [ ! -f "$$f" ] || { echo "$$f"; cat "$$f"; }; done | $(SHA1) | cut -c1-12)
+# build stamp key: the submodule's key, or a hash of the component's files and
+# one of its submodules' keys
+key   = $(if $(subs.$(1)),$(call own_key,$(1))-$(shell echo $(foreach s,$(subs.$(1)),$(call sub_key,$(s))) | $(SHA1) | cut -c1-12),$(call sub_key,$(dir.$(1))))
 stamp = $(if $(filter $(1),$(TOOLS)),$(BP_TOUCH_DIR),$(BP_RISCV_TOUCH_DIR))/$(1).build.$(call key,$(1))
 
 src = $(TOP)/$(dir.$(1))
@@ -222,10 +238,10 @@ clean: ## removes the work directory (keeps installed tools and programs)
 
 .PHONY: $(foreach c,$(TOOLS) $(PROGS),checkout.$(c) build.$(c) rebuild.$(c) clean.$(c) reset.$(c))
 
-$(addprefix checkout.,$(TOOLS) $(PROGS)): checkout.%: ## checks out and patches a component's submodule
+$(addprefix checkout.,$(TOOLS) $(PROGS)): checkout.%: ## checks out and patches a component's submodules
 	$(call prepare,$*)
 
-$(addprefix build.,$(TOOLS) $(PROGS)): build.%: ## builds a component if its submodule or patches changed
+$(addprefix build.,$(TOOLS) $(PROGS)): build.%: ## builds a component if its submodules, patches or files changed
 	$(foreach d,$(deps.$*),$(MAKE) build.$(d);)
 	@$(MAKE) $(call stamp,$*)
 
@@ -237,8 +253,8 @@ $(addprefix clean.,$(TOOLS) $(PROGS)): clean.%: ## removes a component's work di
 	rm -rf $(call wrk,$*) $(BP_TOUCH_DIR)/$*.build.* $(BP_RISCV_TOUCH_DIR)/$*.build.*
 
 $(addprefix reset.,$(TOOLS) $(PROGS)): reset.%: ## discards the patches (and any other edits) in a component's patched files
-	cd $(TOP); $(call reset_patched,$*)
-	[ ! -e $(call src,$*)/.git ] || rm -f "$$(git -C $(call src,$*) rev-parse --absolute-git-dir)/bp-sdk-patched"
+	cd $(TOP); $(foreach s,$(call subs,$*),$(call reset_patched,$(s)); \
+	[ ! -e $(s)/.git ] || rm -f "$$(git -C $(s) rev-parse --absolute-git-dir)/bp-sdk-patched";)
 
 $(BP_TOUCH_DIR)/% $(BP_RISCV_TOUCH_DIR)/%:
 	$(eval c := $(firstword $(subst .build., ,$*)))
@@ -250,18 +266,25 @@ $(BP_TOUCH_DIR)/% $(BP_RISCV_TOUCH_DIR)/%:
 
 APPLY_FLAGS := --ignore-whitespace --ignore-space-change
 
-# Shell, run from $(TOP): resets a component's patched directories to their
+# Shell, run from $(TOP): resets a submodule's patched directories to their
 # HEAD and removes the files its patches created
 define reset_patched
-	for f in $(call sub_patches,$(dir.$(1))); do r=$${f#$(BP_PATCH_DIR)/}; p=$${r%/*}; \
+	for f in $(call sub_patches,$(1)); do r=$${f#$(BP_PATCH_DIR)/}; p=$${r%/*}; \
 		[ ! -e $$p/.git ] || git -C $$p apply --summary $$f | sed -n 's/^ create mode [0-7]* //p' \
 			| while read -r n; do rm -f "$$p/$$n"; done; \
 	done; \
-	for p in $(call patch_dirs,$(dir.$(1))); do [ ! -e $$p/.git ] || git -C $$p reset -q --hard; done
+	for p in $(call patch_dirs,$(1)); do [ ! -e $$p/.git ] || git -C $$p reset -q --hard; done
 endef
 
-# Brings a component's submodule to the commit pinned in the index, with its
-# nested submodules (minus skip.<submodule>) and its patches applied in place.
+# Prepares each of a component's submodules
+define prepare
+$(foreach s,$(call subs,$(1)),$(call prepare_sub,$(s),$(1))
+)
+endef
+
+# Brings submodule $(1) (of component $(2)) to the commit pinned in the index,
+# with its nested submodules (minus skip.<submodule>) and its patches applied
+# in place.
 #
 # The patches leave the checkout modified, so after patching the key and a
 # hash of the modified tracked files (their git tree ids, which unlike diff
@@ -272,10 +295,10 @@ endef
 # previous Makefile, exactly the current patches plus the `configure` it
 # regenerated with autoconf). Otherwise the checkout has edits this Makefile
 # didn't make, and it stops rather than discard them.
-define prepare
-	@cd $(TOP); d=$(dir.$(1)); key=$(call key,$(1)); \
-	pdirs="$(call patch_dirs,$(dir.$(1)))"; patches="$(call sub_patches,$(dir.$(1)))"; \
-	skip=" $(skip.$(dir.$(1))) "; \
+define prepare_sub
+	@cd $(TOP); d=$(1); key=$(call sub_key,$(1)); \
+	pdirs="$(call patch_dirs,$(1))"; patches="$(call sub_patches,$(1))"; \
+	skip=" $(skip.$(1)) "; \
 	mods() { for p in $$pdirs; do \
 			[ -e $$p/.git ] || continue; idx=$$(mktemp); \
 			GIT_INDEX_FILE=$$idx git -C $$p read-tree HEAD; GIT_INDEX_FILE=$$idx git -C $$p add -u; \
@@ -303,11 +326,14 @@ define prepare
 			$(call reset_patched,$(1)); \
 		else \
 			echo "error: $$d has edits this Makefile didn't make, in: $$pdirs"; \
-			echo "  Commit or stash them, or run 'make reset.$(1)' to discard them."; \
+			echo "  Commit or stash them, or run 'make reset.$(2)' to discard them."; \
 			exit 1; \
 		fi; \
 	fi; \
-	git submodule update --init -- $$d; \
+	for try in 1 2 3; do \
+		git submodule update --init -- $$d && break; \
+		[ $$try != 3 ] || exit 1; echo "retrying $$d"; sleep 30; \
+	done; \
 	if [ -f $$d/.gitmodules ]; then \
 		for s in $$(git -C $$d config -f .gitmodules --get-regexp '\.path$$' | cut -d' ' -f2); do \
 			case $$skip in *" $$s "*) continue ;; esac; \
@@ -566,26 +592,15 @@ _build.riscv-dv:
 	PATH=$(w)/verilator/bin:$$PATH $(MAKE) -C $(call src,riscv-dv)
 	$(call install_progs,riscv-dv)
 
-# The default Linux build is single core and shuts down right after booting
-_build.linux: export WITH_SHELL ?= $(call src,linux)/scripts/test_shutdown.sh
-_build.linux: export MEM_SIZE   ?= 64
-# CMake 4 rejects cmake_minimum_required < 3.5, which some buildroot host
-# packages (hiredis) still declare
-_build.linux: export CMAKE_POLICY_VERSION_MINIMUM := 3.5
+# Linux for 1, 2 and 4 cores, which by default shuts down right after booting
+# (linux/README.md has the options)
 _build.linux:
-	$(foreach n,1 2 4,\
-		$(MAKE) -C $(call src,linux) OPENSBI_NCPUS=$(n) clean_opensbi;\
-		$(MAKE) -C $(call src,linux) OPENSBI_NCPUS=$(n) linux-$(n).riscv;)
+	$(foreach n,1 2 4,$(MAKE) -C $(call src,linux) OPENSBI_NCPUS=$(n) linux-$(n).riscv;)
 	mkdir -p $(call out,linux)
-	find $(call src,linux) -name "*.riscv" -exec mv {} $(call out,linux) \;
+	cp $(foreach n,1 2 4,$(call src,linux)/linux-$(n).riscv) $(call out,linux)
 
-_build.yocto:
-	$(MAKE) -C $(call src,yocto) yocto.riscv
-	$(call install_progs,yocto)
-
-_build.zephyr:
-	$(MAKE) -C $(call src,zephyr) all
-	$(call install_progs,zephyr)
+_build.zephyr _build.yocto: _build.%:
+	$(MAKE) -C $(call src,$*) install
 
 ##########################################################
 ## Program utilities

@@ -1,0 +1,12 @@
+# Copyright (c) 2024 University of Washington
+# SPDX-License-Identifier: Apache-2.0
+
+# The ISA comes from the device tree (riscv,isa-extensions)
+config SOC_BLACKPARROT
+	select RISCV
+	select RISCV_PRIVILEGED
+	select INCLUDE_RESET_VECTOR
+	select ATOMIC_OPERATIONS_BUILTIN
+	select CPU_HAS_FPU
+	select CPU_HAS_FPU_DOUBLE_PRECISION
+	select HAS_POWEROFF
