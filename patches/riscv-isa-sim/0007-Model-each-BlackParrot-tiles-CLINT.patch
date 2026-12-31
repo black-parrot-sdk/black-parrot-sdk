@@ -11,10 +11,24 @@ the external interrupt lines remain shared between the harts.
 
 ---
 diff --git a/riscv/clint.cc b/riscv/clint.cc
-index b5889b1a..e5f3a6bb 100644
+index b5889b1a..3b9cd647 100644
 --- a/riscv/clint.cc
 +++ b/riscv/clint.cc
-@@ -122,20 +122,50 @@ bool clint_t::store(reg_t addr, size_t len, const uint8_t* bytes)
+@@ -1,11 +1,13 @@
+ #include <sys/time.h>
++#include <algorithm>
++#include <cstring>
+ #include <sstream>
+ #include "devices.h"
+ #include "processor.h"
+ #include "simif.h"
+ #include "sim.h"
+ #include "dts.h"
+ 
+ clint_t::clint_t(const simif_t* sim, uint64_t freq_hz, bool real_time)
+   : sim(sim), freq_hz(freq_hz), real_time(real_time), mtime(0)
+ {
+@@ -122,20 +124,50 @@ bool clint_t::store(reg_t addr, size_t len, const uint8_t* bytes)
      }
    } else if (addr + len <= CLINT_SIZE) {
      // Do nothing
@@ -66,10 +80,30 @@ index b5889b1a..e5f3a6bb 100644
     mtime = diff_usecs * freq_hz / 1000000;
    } else {
 diff --git a/riscv/devices.h b/riscv/devices.h
-index 39386a3a..1a79389a 100644
+index 39386a3a..20066e43 100644
 --- a/riscv/devices.h
 +++ b/riscv/devices.h
-@@ -108,20 +108,35 @@ class clint_t : public abstract_device_t {
+@@ -1,18 +1,19 @@
+ #ifndef _RISCV_DEVICES_H
+ #define _RISCV_DEVICES_H
+ 
+ #include "decode.h"
+ #include "abstract_device.h"
+ #include "abstract_interrupt_controller.h"
+ #include "platform.h"
+ #include <map>
++#include <memory>
+ #include <queue>
+ #include <vector>
+ #include <utility>
+ #include <cassert>
+ #include <fstream>
+ 
+ class processor_t;
+ class simif_t;
+ 
+ class bus_t : public abstract_device_t {
+@@ -108,20 +109,35 @@ class clint_t : public abstract_device_t {
    typedef uint64_t debug_t;
    const simif_t* sim;
    uint64_t freq_hz;
