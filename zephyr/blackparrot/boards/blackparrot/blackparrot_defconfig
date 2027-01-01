@@ -1,0 +1,10 @@
+# Copyright (c) 2024 University of Washington
+# SPDX-License-Identifier: Apache-2.0
+
+CONFIG_CONSOLE=y
+CONFIG_SERIAL=y
+CONFIG_UART_CONSOLE=y
+CONFIG_XIP=n
+# The SDK's toolchain has libraries for the hard-float ABI only
+CONFIG_FPU=y
+CONFIG_FPU_SHARING=y
