@@ -1,0 +1,36 @@
+From: BlackParrot SDK
+Subject: [PATCH] Write the PMP configuration registers as BlackParrot
+ does
+
+With --pmp_enable:
+- A pmpcfg entry written with R=0 and W=1, a reserved combination, keeps
+  W. BlackParrot clears it (bp-tests pmp_csr_enabled).
+- A write of pmpaddr8 to pmpaddr15 checked the lock bit in pmpcfg1, which
+  RV64 doesn't have, shifted by 64 or more. It now checks pmpcfg2.
+
+diff --git a/src/riscv_cpu.cpp b/src/riscv_cpu.cpp
+index 0c985e6..05419fe 100644
+--- a/src/riscv_cpu.cpp
++++ b/src/riscv_cpu.cpp
+@@ -1932,6 +1932,9 @@ static int csr_write(RISCVCPUState *s, uint32_t funct3, uint32_t csr, target_ulo
+                 if ((cfg & PMPCFG_L) == 0)
+                     cfg = (val >> (i * 8)) & 255;
+                 cfg &= ~PMPCFG_RES;
++                // R=0 W=1 is reserved; BlackParrot reads it back with W clear
++                if ((cfg & (PMPCFG_R | PMPCFG_W)) == PMPCFG_W)
++                    cfg &= ~PMPCFG_W;
+                 new_val |= cfg << (i * 8);
+             }
+ 
+@@ -1962,8 +1965,9 @@ static int csr_write(RISCVCPUState *s, uint32_t funct3, uint32_t csr, target_ulo
+ 
+             if (PMP_N <= csr - CSR_PMPADDR(0))
+                 break;
+-            uint64_t cfg = s->csr_pmpcfg[(csr - CSR_PMPADDR(0)) / 8];
+-            cfg          = cfg >> (csr - CSR_PMPADDR(0)) * 8;
++            // Entries 0-7 are in pmpcfg0, 8-15 in pmpcfg2 (RV64 has no pmpcfg1 or 3)
++            int      n   = csr - CSR_PMPADDR(0);
++            uint64_t cfg = s->csr_pmpcfg[n / 8 * 2] >> (n % 8 * 8);
+ 
+             if (cfg & PMPCFG_L)  // pmpcfg entry is locked
+                 break;

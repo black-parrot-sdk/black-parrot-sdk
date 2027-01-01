@@ -1,4 +1,6 @@
 # bp-tests on one core: <suite>/<program> [cores]
+# BlackParrot's default configuration has no PMPs
+# spike: --pmpregions=0
 bp-tests/amo_nonblocking
 bp-tests/cache_flush
 bp-tests/cache_hammer
@@ -100,5 +102,9 @@ bp-tests/s_mideleg
 # BlackParrot's mtime and mcountinhibit (Dromajo patches 0027 and 0028)
 bp-tests/mtime_write
 bp-tests/counter_width_64b
+# BlackParrot's configuration registers and domains (Dromajo patches 0029 to 0031)
+bp-tests/clint_32b_access
+bp-tests/domain_fault
+bp-tests/instr_coherence
 # Its uncached store needs BlackParrot's uncached DRAM alias, which Spike doesn't map
 bp-tests/mc_uncached_store_deadlock 4
