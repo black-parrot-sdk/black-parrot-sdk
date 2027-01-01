@@ -1,0 +1,170 @@
+From: BlackParrot SDK
+Subject: [PATCH] Model BlackParrot's S-mode external interrupt line
+
+BlackParrot's CLINT has an M-mode external interrupt line at 0xc000 and an
+S-mode one at 0xc008, both driven by software. Spike modeled only the
+M-mode line's writes:
+- A write of the S-mode line did nothing. It now drives mip.SEIP, which
+  reads as the line ORed with the software-writable bit.
+- A read of either line returned 0. It now returns the line in bit 0, so a
+  program that polls for its write to land no longer spins forever.
+- CSRRS and CSRRC of mip and sip wrote the ORed SEIP back into the software
+  bit, so SEIP stayed set after the line dropped. Their read-modify-write
+  now takes the software bit alone (Privileged spec, Machine Interrupt
+  Registers). The value they return to rd still includes the line.
+
+---
+diff --git a/riscv/clint.cc b/riscv/clint.cc
+index b5889b1a..d517b5e8 100644
+--- a/riscv/clint.cc
++++ b/riscv/clint.cc
+@@ -68,6 +68,13 @@ bool clint_t::load(reg_t addr, size_t len, uint8_t* bytes)
+     read_little_endian_reg(res, addr, len, bytes);
+   } else if (addr >= MTIME_BASE && addr < MTIME_BASE + sizeof(mtime_t)) {
+     read_little_endian_reg(mtime, addr, len, bytes);
++  } else if (addr >= MEIP_BASE && addr < SEIP_BASE + sizeof(meip_t)) {
++    // The external interrupt line in bit 0, as BlackParrot returns it. The
++    //   lines go to every hart, so hart 0 has them.
++    const reg_t line = addr < SEIP_BASE ? MIP_MEIP : MIP_SEIP;
++    const meip_t res = !sim->get_harts().empty()
++      && (sim->get_harts().begin()->second->state.mip->line_read() & line);
++    read_little_endian_reg(res, addr, len, bytes);
+   } else if (addr >= DEBUG_BASE && addr < DEBUG_END) {
+     const auto hart_id = (addr - DEBUG_BASE) / sizeof(debug_t);
+     const debug_t res = sim->get_harts().count(hart_id)
+@@ -113,6 +120,14 @@ bool clint_t::store(reg_t addr, size_t len, const uint8_t* bytes)
+       for (const auto& [hart_id, hart] : sim->get_harts()) {
+         hart->state.mip->backdoor_write_with_mask(MIP_MEIP, meip & 1 ? MIP_MEIP : 0);
+       }
++  } else if (addr == SEIP_BASE) {
++    // BlackParrot's S-mode external interrupt line. mip.SEIP reads as this
++    //   line ORed with the software-writable bit.
++    meip_t seip = 0;
++    write_little_endian_reg(&seip, addr, len, bytes);
++    for (const auto& [hart_id, hart] : sim->get_harts()) {
++      hart->state.mip->backdoor_write_with_mask(MIP_SEIP, seip & 1 ? MIP_SEIP : 0);
++    }
+   } else if (addr >= DEBUG_BASE && addr < DEBUG_END) {
+     const auto hart_id = (addr - DEBUG_BASE) / sizeof(debug_t);
+     if (addr % sizeof(debug_t) == 0 && sim->get_harts().count(hart_id)) {  // a write of byte 0
+diff --git a/riscv/csrs.cc b/riscv/csrs.cc
+index c3c6db36..338a5d2c 100644
+--- a/riscv/csrs.cc
++++ b/riscv/csrs.cc
+@@ -824,6 +824,12 @@ reg_t mip_csr_t::read() const noexcept {
+   return val | state->hvip->basic_csr_t::read() | ((state->mvien->read() & MIP_SEIP) ? 0 : (state->mvip->basic_csr_t::read() & MIP_SEIP));
+ }
+ 
++reg_t mip_csr_t::rmw_read() const noexcept {
++  if (state->mvien->read() & MIP_SEIP)
++    return read();
++  return (read() & ~MIP_SEIP) | (state->mvip->basic_csr_t::read() & MIP_SEIP);
++}
++
+ void mip_csr_t::backdoor_write_with_mask(const reg_t mask, const reg_t val) noexcept {
+   this->val = (this->val & ~mask) | (val & mask);
+ }
+diff --git a/riscv/csrs.h b/riscv/csrs.h
+index b1d5a3ba..024f17ac 100644
+--- a/riscv/csrs.h
++++ b/riscv/csrs.h
+@@ -379,6 +379,14 @@ class mip_csr_t: public mip_or_mie_csr_t {
+ 
+   // Does not log. Used by external things (clint) that wiggle bits in mip.
+   void backdoor_write_with_mask(const reg_t mask, const reg_t val) noexcept;
++
++  // The bits that external things drive; for SEIP, the line without the
++  // software-writable bit
++  reg_t line_read() const noexcept { return val; }
++
++  // The value that CSRRS and CSRRC modify: SEIP's software-writable bit, not
++  // ORed with the line (Privileged spec, Machine Interrupt Registers)
++  reg_t rmw_read() const noexcept;
+  private:
+   virtual reg_t write_mask() const noexcept override;
+ };
+diff --git a/riscv/insns/csrrc.h b/riscv/insns/csrrc.h
+index 019a9ce4..1e4dbfdf 100644
+--- a/riscv/insns/csrrc.h
++++ b/riscv/insns/csrrc.h
+@@ -2,7 +2,7 @@ bool write = insn.rs1() != 0;
+ int csr = validate_csr(insn.csr(), write);
+ reg_t old = p->get_csr(csr, insn, write);
+ if (write) {
+-  p->put_csr(csr, old & ~RS1);
++  p->put_csr(csr, p->csr_rmw_value(csr, old) & ~RS1);
+ }
+ WRITE_RD(sext_xlen(old));
+ serialize();
+diff --git a/riscv/insns/csrrci.h b/riscv/insns/csrrci.h
+index f02d3268..e9f41ffb 100644
+--- a/riscv/insns/csrrci.h
++++ b/riscv/insns/csrrci.h
+@@ -2,7 +2,7 @@ bool write = insn.rs1() != 0;
+ int csr = validate_csr(insn.csr(), write);
+ reg_t old = p->get_csr(csr, insn, write);
+ if (write) {
+-  p->put_csr(csr, old & ~(reg_t)insn.rs1());
++  p->put_csr(csr, p->csr_rmw_value(csr, old) & ~(reg_t)insn.rs1());
+ }
+ WRITE_RD(sext_xlen(old));
+ serialize();
+diff --git a/riscv/insns/csrrs.h b/riscv/insns/csrrs.h
+index 7632d1f4..86201d0d 100644
+--- a/riscv/insns/csrrs.h
++++ b/riscv/insns/csrrs.h
+@@ -2,7 +2,7 @@ bool write = insn.rs1() != 0;
+ int csr = validate_csr(insn.csr(), write);
+ reg_t old = p->get_csr(csr, insn, write);
+ if (write) {
+-  p->put_csr(csr, old | RS1);
++  p->put_csr(csr, p->csr_rmw_value(csr, old) | RS1);
+ }
+ WRITE_RD(sext_xlen(old));
+ serialize();
+diff --git a/riscv/insns/csrrsi.h b/riscv/insns/csrrsi.h
+index 9acfcfcf..377cc97a 100644
+--- a/riscv/insns/csrrsi.h
++++ b/riscv/insns/csrrsi.h
+@@ -2,7 +2,7 @@ bool write = insn.rs1() != 0;
+ int csr = validate_csr(insn.csr(), write);
+ reg_t old = p->get_csr(csr, insn, write);
+ if (write) {
+-  p->put_csr(csr, old | insn.rs1());
++  p->put_csr(csr, p->csr_rmw_value(csr, old) | insn.rs1());
+ }
+ WRITE_RD(sext_xlen(old));
+ serialize();
+diff --git a/riscv/processor.cc b/riscv/processor.cc
+index edd83190..2b4ecf3d 100644
+--- a/riscv/processor.cc
++++ b/riscv/processor.cc
+@@ -622,6 +622,13 @@ void processor_t::put_csr(int which, reg_t val)
+ // Note that get_csr is sometimes called when read side-effects should not
+ // be actioned.  In other words, Spike cannot currently support CSRs with
+ // side effects on reads.
++reg_t processor_t::csr_rmw_value(int which, reg_t old)
++{
++  if (which != CSR_MIP && which != CSR_SIP)
++    return old;
++  return (old & ~MIP_SEIP) | (old & state.mip->rmw_read() & MIP_SEIP);
++}
++
+ reg_t processor_t::get_csr(int which, insn_t insn, bool write, bool peek)
+ {
+   auto search = state.csrmap.find(which);
+diff --git a/riscv/processor.h b/riscv/processor.h
+index c7b63a8c..2667e38c 100644
+--- a/riscv/processor.h
++++ b/riscv/processor.h
+@@ -243,6 +243,10 @@ public:
+   uint32_t get_id() const { return id; }
+   reg_t get_csr(int which, insn_t insn, bool write, bool peek = 0);
+   reg_t get_csr(int which) { return get_csr(which, insn_t(0), false, true); }
++  // The value that CSRRS and CSRRC modify, given the one they read: mip.SEIP
++  //   and sip.SEIP read as the software-writable bit ORed with the external
++  //   interrupt line, but the read-modify-write takes the software bit alone
++  reg_t csr_rmw_value(int which, reg_t old);
+   mmu_t* get_mmu() { return mmu; }
+   state_t* get_state() { return &state; }
+   unsigned get_xlen() const { return xlen; }

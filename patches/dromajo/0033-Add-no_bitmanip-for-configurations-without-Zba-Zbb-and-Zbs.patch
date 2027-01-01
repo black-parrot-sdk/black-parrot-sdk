@@ -1,0 +1,126 @@
+From: BlackParrot SDK
+Subject: [PATCH] Add --no_bitmanip for configurations without Zba, Zbb
+ and Zbs
+
+BlackParrot's default configuration has Zba, Zbb and Zbs, and Dromajo
+always implemented them. --no_bitmanip models a configuration without
+them (bitmanip_support = 0): misa.B is clear and their instructions are
+illegal (bp-tests bitmanip_disabled). When cosimulating, misa comes from
+the DUT (0022), so the instructions follow its B bit either way.
+
+diff --git a/include/dromajo_template.h b/include/dromajo_template.h
+index 93a96c1..6ec5b98 100644
+--- a/include/dromajo_template.h
++++ b/include/dromajo_template.h
+@@ -311,7 +311,8 @@ static inline BOOL glue(bitmanip_op, XLEN)(uint32_t insn, uintx_t a, uintx_t b,
+ #define BITMANIP_OP                                                                  \
+     {                                                                                \
+         uintx_t bres;                                                                \
+-        if (glue(bitmanip_op, XLEN)(insn, read_reg(rs1), read_reg(rs2), &bres)) {     \
++        if ((s->misa & MCPUID_B)                                                     \
++            && glue(bitmanip_op, XLEN)(insn, read_reg(rs1), read_reg(rs2), &bres)) {  \
+             if (rd != 0)                                                             \
+                 write_reg(rd, (intx_t)bres);                                         \
+             NEXT_INSN;                                                               \
+diff --git a/include/machine.h b/include/machine.h
+index 931c027..74d5a88 100644
+--- a/include/machine.h
++++ b/include/machine.h
+@@ -179,6 +179,9 @@ typedef struct {
+     /* Add to misa custom extensions */
+     bool custom_extension;
+ 
++    /* Leave out Zba, Zbb and Zbs */
++    bool no_bitmanip;
++
+     /* Periodically create checkpoints */
+     uint64_t checkpoint;
+ 
+diff --git a/include/riscv_machine.h b/include/riscv_machine.h
+index d61656a..bef2188 100644
+--- a/include/riscv_machine.h
++++ b/include/riscv_machine.h
+@@ -133,6 +133,9 @@ struct RISCVMachine {
+     /* Append to misa custom extensions */
+     bool custom_extension;
+ 
++    /* Leave out Zba, Zbb and Zbs */
++    bool no_bitmanip;
++
+     /* Clear mimpid, marchid, mvendorid */
+     bool clear_ids;
+ 
+diff --git a/src/dromajo_main.cpp b/src/dromajo_main.cpp
+index e6222b4..8188b8f 100644
+--- a/src/dromajo_main.cpp
++++ b/src/dromajo_main.cpp
+@@ -591,6 +591,7 @@ static void usage(const char *prog, const char *msg) {
+             "       --plic START:SIZE set PLIC start address and size in B (defaults to 0x%lx:0x%lx)\n"
+             "       --clint START:SIZE set CLINT start address and size in B (defaults to 0x%lx:0x%lx)\n"
+             "       --custom_extension add X extension to misa for all cores\n"
++            "       --no_bitmanip leave out Zba, Zbb and Zbs, and clear misa.B\n"
+             "       --checkpoint creates a checkpoint evey N instructions\n"
+ #ifdef LIVECACHE
+             "       --live_cache_size live cache warmup for checkpoint (default 8M)\n"
+@@ -653,6 +654,7 @@ RISCVMachine *virt_machine_main(int argc, char **argv) {
+     uint64_t    clint_base_addr_override = 0;
+     uint64_t    clint_size_override      = 0;
+     bool        custom_extension         = false;
++    bool        no_bitmanip              = false;
+     uint64_t    checkpoint               = 0;
+     const char *simpoint_file            = 0;
+     bool        clear_ids                = false;
+@@ -689,6 +691,7 @@ RISCVMachine *virt_machine_main(int argc, char **argv) {
+             {"plic",                    required_argument, 0,  'p' }, // CFG
+             {"clint",                   required_argument, 0,  'C' }, // CFG
+             {"custom_extension",              no_argument, 0,  'u' }, // CFG
++            {"no_bitmanip",                   no_argument, 0,  'Z' }, // CFG
+             {"checkpoint",              required_argument, 0,  'e' }, // CFG
+             {"clear_ids",                     no_argument, 0,  'L' }, // CFG
+             {"pmp_enable",                    no_argument, 0,  'T' }, // CFG
+@@ -837,6 +840,7 @@ RISCVMachine *virt_machine_main(int argc, char **argv) {
+             } break;
+ 
+             case 'u': custom_extension = true; break;
++            case 'Z': no_bitmanip = true; break;
+ 
+             case 'e':
+                 if(checkpoint)
+@@ -1035,6 +1039,7 @@ RISCVMachine *virt_machine_main(int argc, char **argv) {
+ 
+     // core modifications
+     p->custom_extension = custom_extension;
++    p->no_bitmanip      = no_bitmanip;
+     p->clear_ids        = clear_ids;
+ 
+     // checkpoint
+diff --git a/src/riscv_cpu.cpp b/src/riscv_cpu.cpp
+index c7448ba..0c985e6 100644
+--- a/src/riscv_cpu.cpp
++++ b/src/riscv_cpu.cpp
+@@ -2382,8 +2382,9 @@ RISCVCPUState *riscv_cpu_init(RISCVMachine *machine, int hartid) {
+     s->plic_enable_irq[0] = 0;
+     s->plic_enable_irq[1] = 0;
+     s->misa |= MCPUID_SUPER | MCPUID_USER | MCPUID_I | MCPUID_M | MCPUID_A;
+-    // Zba, Zbb and Zbs
+-    s->misa |= MCPUID_B;
++    // Zba, Zbb and Zbs, unless the configuration leaves them out
++    if (!machine->no_bitmanip)
++        s->misa |= MCPUID_B;
+     s->most_recently_written_reg = -1;
+ #if FLEN >= 32
+     s->most_recently_written_fp_reg = -1;
+diff --git a/src/riscv_machine.cpp b/src/riscv_machine.cpp
+index f640fcd..e17d60d 100644
+--- a/src/riscv_machine.cpp
++++ b/src/riscv_machine.cpp
+@@ -1519,6 +1519,9 @@ RISCVMachine *virt_machine_init(const VirtMachineParams *p) {
+     /* add custom extension bit to misa */
+     s->custom_extension = p->custom_extension;
+ 
++    /* configurations without Zba, Zbb and Zbs */
++    s->no_bitmanip = p->no_bitmanip;
++
+     s->plic_base_addr  = p->plic_base_addr;
+     s->plic_size       = p->plic_size;
+     s->clint_base_addr = p->clint_base_addr;

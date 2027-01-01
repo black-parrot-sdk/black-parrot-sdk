@@ -1,0 +1,126 @@
+From: BlackParrot SDK
+Subject: [PATCH] Model BlackParrot's mtimesel
+
+BlackParrot's CLINT has mtimesel at 0x8000: 3 stops mtime, and any other
+value runs it. In the standard CLINT layout that address is hart 2048's
+mtimecmp, so Spike dropped writes of mtimesel and read it as 0, and mtime
+kept running. A program that stops mtime to read back exact values, as
+bp-tests' clint_32b_access does, saw it move.
+
+mtimesel is now bits 1:0 at 0x8000, reset 0; only a write of byte 0
+changes it, and mtime keeps its value across the change. While it is 3,
+mtime holds its value: the tick adds nothing and reads see no
+instructions since the last tick, but writes of mtime still land. Any
+other value runs mtime at Spike's existing rate. Dromajo's patch 0027
+models the same register.
+
+---
+diff --git a/riscv/clint.cc b/riscv/clint.cc
+index bce2b174..a81928f5 100644
+--- a/riscv/clint.cc
++++ b/riscv/clint.cc
+@@ -25,6 +25,7 @@ clint_t::clint_t(const simif_t* sim, uint64_t freq_hz, bool real_time)
+  * 4008 mtimecmp hart 1 lo
+  * 400c mtimecmp hart 1 hi
+  * bff8 mtime lo
++ * 8000 mtimesel (BlackParrot): 3 stops mtime, any other value runs it
+  * bffc mtime hi
+  * c000 meip hart 0
+  * c008 seip hart 0
+@@ -35,6 +36,11 @@ clint_t::clint_t(const simif_t* sim, uint64_t freq_hz, bool real_time)
+ #define MSIP_BASE	0x0
+ #define MTIMECMP_BASE	0x4000
+ #define MTIME_BASE	0xbff8
++// BlackParrot's mtimesel is bits 1:0 of 0x8000, inside the standard CLINT's
++//   mtimecmp array, where it would be hart 2048's
++#define MTIMESEL_BASE	0x8000
++#define MTIMESEL_END	0x9000
++#define MTIMESEL_STOP	3
+ #define MEIP_BASE 0xc000
+ #define SEIP_BASE 0xc008
+ // BlackParrot's debug interrupt: bit 0 is the hart's halt request, a level
+@@ -46,11 +52,11 @@ clint_t::clint_t(const simif_t* sim, uint64_t freq_hz, bool real_time)
+ 
+ // What tick() hasn't yet added to mtime for the instructions that hart 0 has
+ //   executed since it last ran, at the rate tick() adds time. Reads see mtime
+-//   move between ticks, as BlackParrot's does.
+-static reg_t mtime_lag(const simif_t* sim, bool real_time)
++//   move between ticks, as BlackParrot's does. Nothing while mtime is stopped.
++static reg_t mtime_lag(const simif_t* sim, bool real_time, uint64_t mtimesel)
+ {
+   const sim_t* s = dynamic_cast<const sim_t*>(sim);
+-  return real_time || !s ? 0 : s->insns_since_tick() / sim_t::INSNS_PER_RTC_TICK;
++  return real_time || mtimesel == MTIMESEL_STOP || !s ? 0 : s->insns_since_tick() / sim_t::INSNS_PER_RTC_TICK;
+ }
+ 
+ bool clint_t::load(reg_t addr, size_t len, uint8_t* bytes)
+@@ -71,12 +77,14 @@ bool clint_t::load(reg_t addr, size_t len, uint8_t* bytes)
+     const msip_t res = sim->get_harts().count(hart_id) && (sim->get_harts().at(hart_id)->state.mip->read() & MIP_MSIP);
+     read_little_endian_reg(res, addr, len, bytes);
+     return true;
++  } else if (addr >= MTIMESEL_BASE && addr < MTIMESEL_END) {
++    read_little_endian_reg(mtimesel, addr, len, bytes);
+   } else if (addr >= MTIMECMP_BASE && addr < MTIME_BASE) {
+     const auto hart_id = (addr - MTIMECMP_BASE) / sizeof(mtimecmp_t);
+     const mtime_t res = sim->get_harts().count(hart_id) ? mtimecmp[hart_id] : 0;
+     read_little_endian_reg(res, addr, len, bytes);
+   } else if (addr >= MTIME_BASE && addr < MTIME_BASE + sizeof(mtime_t)) {
+-    read_little_endian_reg(mtime + mtime_lag(sim, real_time), addr, len, bytes);
++    read_little_endian_reg(mtime + mtime_lag(sim, real_time, mtimesel), addr, len, bytes);
+   } else if (addr >= MEIP_BASE && addr < SEIP_BASE + sizeof(meip_t)) {
+     // The external interrupt line in bit 0, as BlackParrot returns it. The
+     //   lines go to every hart, so hart 0 has them.
+@@ -117,13 +125,20 @@ bool clint_t::store(reg_t addr, size_t len, const uint8_t* bytes)
+       if (sim->get_harts().count(hart_id))
+         sim->get_harts().at(hart_id)->state.mip->backdoor_write_with_mask(MIP_MSIP, msip & 1 ? MIP_MSIP : 0);
+     }
++  } else if (addr >= MTIMESEL_BASE && addr < MTIMESEL_END) {
++    // Only a write of byte 0 changes mtimesel. mtime keeps its value.
++    if (addr % 8 == 0) {
++      const mtime_t now = mtime + mtime_lag(sim, real_time, mtimesel);
++      mtimesel = bytes[0] & 3;
++      mtime = now - mtime_lag(sim, real_time, mtimesel);
++    }
+   } else if (addr >= MTIMECMP_BASE && addr < MTIME_BASE) {
+     const auto hart_id = (addr - MTIMECMP_BASE) / sizeof(mtimecmp_t);
+     if (sim->get_harts().count(hart_id))
+       write_little_endian_reg(&mtimecmp[hart_id], addr, len, bytes);
+   } else if (addr >= MTIME_BASE && addr < MTIME_BASE + sizeof(mtime_t)) {
+     // Write the bytes into mtime as it stands
+-    const reg_t lag = mtime_lag(sim, real_time);
++    const reg_t lag = mtime_lag(sim, real_time, mtimesel);
+     mtime_t now = mtime + lag;
+     write_little_endian_reg(&now, addr, len, bytes);
+     mtime = now - lag;
+@@ -159,7 +174,9 @@ bool clint_t::store(reg_t addr, size_t len, const uint8_t* bytes)
+ 
+ void clint_t::tick(reg_t rtc_ticks)
+ {
+-  if (real_time) {
++  if (mtimesel == MTIMESEL_STOP) {
++    // Stopped: mtime holds its value
++  } else if (real_time) {
+    struct timeval now;
+    uint64_t diff_usecs;
+ 
+@@ -170,7 +187,7 @@ void clint_t::tick(reg_t rtc_ticks)
+     mtime += rtc_ticks;
+   }
+ 
+-  const mtime_t now = mtime + mtime_lag(sim, real_time);
++  const mtime_t now = mtime + mtime_lag(sim, real_time, mtimesel);
+   for (const auto& [hart_id, hart] : sim->get_harts()) {
+     hart->state.time->sync(now);
+     hart->state.mip->backdoor_write_with_mask(MIP_MTIP, now >= mtimecmp[hart_id] ? MIP_MTIP : 0);
+diff --git a/riscv/devices.h b/riscv/devices.h
+index bdca0e73..d653ffb1 100644
+--- a/riscv/devices.h
++++ b/riscv/devices.h
+@@ -112,6 +112,7 @@ class clint_t : public abstract_device_t {
+   uint64_t real_time_ref_secs;
+   uint64_t real_time_ref_usecs;
+   mtime_t mtime;
++  uint64_t mtimesel = 0; // BlackParrot's: 3 stops mtime, any other value runs it
+   std::map<size_t, mtimecmp_t> mtimecmp;
+ };
+ 

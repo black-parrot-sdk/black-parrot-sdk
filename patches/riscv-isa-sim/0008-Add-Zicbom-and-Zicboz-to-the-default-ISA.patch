@@ -1,0 +1,22 @@
+From: BlackParrot SDK
+Subject: [PATCH] Add Zicbom and Zicboz to the default ISA
+
+BlackParrot implements Zicbom and Zicboz, with 64-byte cache blocks, and the
+Dromajo the SDK builds has them (patch 0013). Spike's default ISA left them
+out, so cbo.clean, cbo.flush, cbo.inval and cbo.zero trapped as illegal
+instructions. Spike's block size for them is already 64 bytes.
+
+---
+diff --git a/riscv/platform.h b/riscv/platform.h
+index e3fdc3c4..337818d0 100644
+--- a/riscv/platform.h
++++ b/riscv/platform.h
+@@ -4,7 +4,7 @@
+ 
+ #define DEFAULT_KERNEL_BOOTARGS "console=ttyS0 earlycon"
+ #define DEFAULT_RSTVEC     0x00001000
+-#define DEFAULT_ISA        "rv64imafdc_zicntr_zihpm_zba_zbb_zbs"
++#define DEFAULT_ISA        "rv64imafdc_zicntr_zihpm_zba_zbb_zbs_zicbom_zicboz"
+ #define DEFAULT_PRIV       "MSU"
+ #define CLINT_BASE         0x00300000
+ #define CLINT_SIZE         0x000c0000

@@ -1,0 +1,4 @@
+# bp-tests for configurations without Zba, Zbb and Zbs (bitmanip_support = 0); BlackParrot's default has them
+# dromajo: --no_bitmanip
+# spike: --isa=rv64imafdc_zicntr_zihpm_zicbom_zicboz
+bp-tests/bitmanip_disabled
