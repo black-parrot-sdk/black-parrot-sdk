@@ -1,0 +1,36 @@
+From 0f2c99c20f5a0ddefa4018f1b6a7d0021ea4aa3b Mon Sep 17 00:00:00 2001
+From: Dan Ruelas-Petrisko <petrisko.bsg@gmail.com>
+Date: Thu, 31 Dec 2026 10:12:19 -0800
+Subject: [PATCH] Set default paths so lwip builds in its own directory
+
+BP_RISCV_DIR was empty there, so make install wrote to /lib and /include.
+---
+ Makefile | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/Makefile b/Makefile
+index d178569..d937741 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1,10 +1,18 @@
++# Defaults for building in this directory of black-parrot-sdk. The SDK's
++# top-level Makefile exports its own settings, which win over these.
++BP_DIR         ?= $(abspath $(CURDIR)/..)
++BP_INSTALL_DIR ?= $(BP_DIR)/install
++BP_RISCV_DIR   ?= $(BP_DIR)/riscv
++CROSS_COMPILE  ?= riscv64-unknown-elf-
++export PATH    := $(BP_INSTALL_DIR)/bin:$(PATH)
++
+ .PHONY: all install clean
+ 
+ CC    := $(CROSS_COMPILE)gcc
+ AR    := $(CROSS_COMPILE)ar
+ RANLIB := $(CROSS_COMPILE)ranlib
+ 
+ 
+ BUILD ?= ./build
+ LWIP_INCLUDE := ./src/include
+ 
+-- 
+2.50.1 (Apple Git-155)
+

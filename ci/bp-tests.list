@@ -92,5 +92,10 @@ bp-tests/uncached_mode
 bp-tests/wfi
 # Sv39 page-walk checks (Dromajo patch 0024)
 bp-tests/mem_fault_fuzz
+# BlackParrot's external interrupt lines (Dromajo patch 0025)
+bp-tests/mip_seip_rmw
+bp-tests/mip_sip_line_read
+bp-tests/s_external_interrupt
+bp-tests/s_mideleg
 # Its uncached store needs BlackParrot's uncached DRAM alias, which Spike doesn't map
 bp-tests/mc_uncached_store_deadlock 4
