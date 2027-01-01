@@ -8,6 +8,9 @@
 # exits 0 and prints the BlackParrot finish line "[CORE<n> FSH] PASS" (and no
 # FAIL), and the text if there is one. Every program runs; the script fails at
 # the end if any failed.
+#
+# A line "# <dromajo|spike>: <options>" gives that simulator options for the
+# programs after it, such as the BlackParrot configuration they expect.
 set -uo pipefail
 
 sim=$1 list=$2 riscv_dir=$3 log_dir=$4
@@ -16,15 +19,20 @@ timeout=${SIM_TIMEOUT:-30m}
 mkdir -p "$log_dir"
 failed=()
 total=0
+opts=()
 while read -r prog cores text; do
+    if [ "$prog" = "#" ] && [ "$cores" = "$sim:" ]; then
+        read -ra opts <<< "$text"
+        continue
+    fi
     case $prog in ''|'#'*) continue ;; esac
     cores=${cores:-1}
     total=$((total + 1))
     elf=$riscv_dir/$prog.riscv
     log=$log_dir/${prog//\//_}-$cores.log
     case $sim in
-        dromajo) cmd=(dromajo "--ncpus=$cores" "$elf") ;;
-        spike)   cmd=(spike "-p$cores" "$elf") ;;
+        dromajo) cmd=(dromajo "--ncpus=$cores" ${opts[@]+"${opts[@]}"} "$elf") ;;
+        spike)   cmd=(spike "-p$cores" ${opts[@]+"${opts[@]}"} "$elf") ;;
         *)       echo "unknown simulator: $sim"; exit 2 ;;
     esac
     if [ ! -f "$elf" ]; then

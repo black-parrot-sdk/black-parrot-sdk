@@ -1,0 +1,5 @@
+# bp-tests for configurations with PMPs (num_pmp = 16); BlackParrot's default has none
+# dromajo: --pmp_enable
+bp-tests/pmp_csr_enabled
+bp-tests/pmp_csr_select
+bp-tests/pmp_s_mode
