@@ -31,6 +31,10 @@ There are also common Makefile targets to maintain the repository:
     make clean;          # removes the work directory
     make help;           # lists the targets
 
+In a clone from before linux, zephyr and yocto became part of this repo, remove their old submodules before pulling (this discards changes in them):
+
+    git submodule deinit -f linux zephyr yocto
+
 
 Each tool and program suite also has its own targets.
 For example, for [Dromajo](https://github.com/ChipsAlliance/dromajo):
@@ -43,6 +47,7 @@ For example, for [Dromajo](https://github.com/ChipsAlliance/dromajo):
 
 A build is stamped with its submodule commit and a hash of its patches, so bumping a submodule or editing a patch rebuilds it.
 Patches (patches/<submodule>/, with nested directories for nested submodules) are applied in place, in the submodule checkouts.
+[linux](linux), [zephyr](zephyr) and [yocto](yocto) are directories of this repo rather than submodules: they hold BlackParrot's port and build, and only the upstream sources in them are submodules. Editing a file in them rebuilds them too. They can also be built with `make` in their own directory; see their READMEs.
 When a component's commit or patches change, its patched files are reset and patched again, unless they hold edits the Makefile didn't make: then the build stops and asks you to commit, stash or `make reset.<component>` them.
 
 
@@ -60,6 +65,9 @@ When a component's commit or patches change, its patched files are reset and pat
                 |---macos.yml       # [r] best-effort native macOS tool builds
             |---dependabot.yml      # [r] Dependabot: actions, base images, Python packages
         |---Makefile                # [r] settings and every build target
+        |---linux                   # [w] Linux: Buildroot, kernel and OpenSBI configuration
+        |---zephyr                  # [w] Zephyr: BlackParrot SoC, board and drivers
+        |---yocto                   # [w] Yocto: BlackParrot layer
         |---patches
             |---<submodule>         # [w] patches applied to each submodule (nested directories for nested submodules)
         |---docker
@@ -251,11 +259,12 @@ BlackParrot's own tools come from the latest [black-parrot-tools](https://github
 ## Version Bumps
 
 Every Monday, the Bump submodules workflow runs `make bump.<submodule>` for each submodule and opens a PR (branch `bump/<submodule>`) for each one that moved; CI on that PR checks it.
-- riscv-gnu-toolchain, wolfssl and lwip follow their release tags (`tags.<submodule>` in ci/ci.mk).
+- riscv-gnu-toolchain, wolfssl, lwip, linux/buildroot, linux/opensbi and zephyr/zephyr follow their release tags (`tags.<submodule>` in ci/ci.mk).
+- yocto/bitbake and yocto/openembedded-core follow the branches of one Yocto release (`branch` in .gitmodules). To move to the next release, change both, and `LAYERSERIES_COMPAT` in the layer.
 - The other upstream repos, which don't tag releases, follow their branch head.
 - The BlackParrot repos (bedrock, bp-tests, ...) follow master.
 
 A bump never moves a submodule backwards.
 `make versions` prints what each submodule is pinned to.
-CI doesn't build some submodules (`UNTESTED` in ci/ci.mk: SPEC, Zephyr, Yocto, wolfssl, lwip), so their bump PRs say so and need a manual check.
+CI doesn't build some submodules (`UNTESTED` in ci/ci.mk: SPEC, Yocto, wolfssl, lwip), so their bump PRs say so and need a manual check.
 Set the repository variable `BUMP_AUTOMERGE=true` to auto-merge the others once `ci-ok` passes.

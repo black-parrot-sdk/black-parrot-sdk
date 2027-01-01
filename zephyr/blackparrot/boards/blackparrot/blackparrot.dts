@@ -1,0 +1,74 @@
+/*
+ * Copyright (c) 2024 University of Washington
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/dts-v1/;
+
+/ {
+	#address-cells = <1>;
+	#size-cells = <1>;
+	model = "BlackParrot";
+	compatible = "blackparrot";
+
+	chosen {
+		zephyr,console = &uart0;
+		zephyr,shell-uart = &uart0;
+		zephyr,sram = &ram0;
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+		/* mtime's frequency */
+		timebase-frequency = <10000000>;
+
+		cpu0: cpu@0 {
+			compatible = "riscv";
+			device_type = "cpu";
+			reg = <0>;
+			riscv,isa-base = "rv64i";
+			riscv,isa-extensions = "i", "m", "a", "f", "d", "c",
+					       "zicsr", "zifencei";
+			mmu-type = "riscv,sv39";
+
+			hlic0: interrupt-controller {
+				compatible = "riscv,cpu-intc";
+				#address-cells = <0>;
+				#interrupt-cells = <1>;
+				interrupt-controller;
+			};
+		};
+	};
+
+	soc {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		compatible = "simple-bus";
+		ranges;
+
+		uart0: serial@100000 {
+			compatible = "blackparrot,uart";
+			reg = <0x100000 0x1000>, <0x101000 0x1000>;
+			reg-names = "getchar", "putchar";
+			status = "okay";
+		};
+
+		host: host@102000 {
+			compatible = "blackparrot,host";
+			reg = <0x102000 0x1000>;
+		};
+
+		mtimer: timer@30bff8 {
+			compatible = "riscv,machine-timer";
+			reg = <0x30bff8 0x8>, <0x304000 0x8>;
+			reg-names = "mtime", "mtimecmp";
+			interrupts-extended = <&hlic0 7>;
+		};
+	};
+
+	ram0: memory@80000000 {
+		device_type = "memory";
+		reg = <0x80000000 0x4000000>;
+	};
+};

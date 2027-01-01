@@ -79,17 +79,32 @@
     url = https://github.com/riscv-non-isa/riscv-arch-test.git
     branch = act4
 
-# BlackParrot OS wrappers
-[submodule "bp-zephyr"]
-    path = zephyr
-    url = https://github.com/black-parrot-sdk/bp-zephyr
+# Operating systems: linux/, zephyr/ and yocto/ hold BlackParrot's build and
+# port, and these are the upstream sources they build. The name is the path
+# (ci/bump.sh reads the branch by path). They are large, so only the pinned
+# commit is fetched (shallow); update their branch or tag with bump.<submodule>.
+[submodule "linux/buildroot"]
+    path = linux/buildroot
+    url = https://github.com/buildroot/buildroot
     branch = master
-[submodule "bp-linux"]
-    path = linux
-    url = https://github.com/black-parrot-sdk/bp-linux
+    shallow = true
+[submodule "linux/opensbi"]
+    path = linux/opensbi
+    url = https://github.com/riscv-software-src/opensbi
     branch = master
-[submodule "bp-yocto"]
-    path = yocto
-    url = https://github.com/black-parrot-sdk/bp-yocto.git
-    branch = master
-
+    shallow = true
+[submodule "zephyr/zephyr"]
+    path = zephyr/zephyr
+    url = https://github.com/zephyrproject-rtos/zephyr
+    branch = main
+    shallow = true
+[submodule "yocto/bitbake"]
+    path = yocto/bitbake
+    url = https://github.com/openembedded/bitbake
+    branch = 2.18
+    shallow = true
+[submodule "yocto/openembedded-core"]
+    path = yocto/openembedded-core
+    url = https://github.com/openembedded/openembedded-core
+    branch = wrynose
+    shallow = true
