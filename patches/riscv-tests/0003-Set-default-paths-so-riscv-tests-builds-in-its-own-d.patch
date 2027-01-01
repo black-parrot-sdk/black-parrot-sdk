@@ -1,0 +1,33 @@
+From 9ec9bb39659a23c1ad7e04453cd2ef3065c1a979 Mon Sep 17 00:00:00 2001
+From: Dan Ruelas-Petrisko <petrisko.bsg@gmail.com>
+Date: Thu, 31 Dec 2026 10:12:19 -0800
+Subject: [PATCH] Set default paths so riscv-tests builds in its own directory
+
+---
+ Makefile.in | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/Makefile.in b/Makefile.in
+index ff88020..099e26b 100644
+--- a/Makefile.in
++++ b/Makefile.in
+@@ -1,10 +1,16 @@
++# Defaults for building in this directory of black-parrot-sdk. The SDK's
++# top-level Makefile exports its own settings, which win over these.
++BP_DIR         ?= $(abspath @abs_top_srcdir@/..)
++BP_INSTALL_DIR ?= $(BP_DIR)/install
++export PATH    := $(BP_INSTALL_DIR)/bin:$(PATH)
++
+ prefix          := @prefix@
+ abs_top_src_dir := @abs_top_srcdir@
+ XLEN            := @XLEN@
+ target_alias    := @target_alias@
+ ifeq ($(target_alias),)
+ RISCV_PREFIX_VAR :=
+ else
+ RISCV_PREFIX_VAR := RISCV_PREFIX=@target_alias@-
+ endif
+ instbasedir     := $(DESTDIR)$(prefix)
+-- 
+2.50.1 (Apple Git-155)
+
