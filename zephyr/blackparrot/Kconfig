@@ -1,0 +1,11 @@
+# Copyright (c) 2024 University of Washington
+# SPDX-License-Identifier: Apache-2.0
+
+config UART_BLACKPARROT
+	bool "BlackParrot host console"
+	default y
+	depends on SERIAL && DT_HAS_BLACKPARROT_UART_ENABLED
+	select SERIAL_HAS_DRIVER
+	help
+	  Polled console on the BlackParrot host's getchar and putchar
+	  registers.
