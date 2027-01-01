@@ -1,0 +1,64 @@
+From 855075b098c8f30f0edfa06bfba50806254279ed Mon Sep 17 00:00:00 2001
+From: Dan Ruelas-Petrisko <petrisko.bsg@gmail.com>
+Date: Thu, 31 Dec 2026 10:12:19 -0800
+Subject: [PATCH] Set default paths so coremark builds in its own directory
+
+Rebuild coremark.riscv when its sources change.
+---
+ barebones/core_portme.mak | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/barebones/core_portme.mak b/barebones/core_portme.mak
+index 25c6bcf..e713c67 100644
+--- a/barebones/core_portme.mak
++++ b/barebones/core_portme.mak
+@@ -1,10 +1,15 @@
++# Defaults for building in this directory of black-parrot-sdk. The SDK's
++# top-level Makefile exports its own settings, which win over these.
++BP_DIR         ?= $(abspath $(CURDIR)/../..)
++BP_INSTALL_DIR ?= $(BP_DIR)/install
++export PATH    := $(BP_INSTALL_DIR)/bin:$(PATH)
+ 
+ PORT_CC ?= riscv64-unknown-elf-gcc
+ ITERATIONS ?= 10
+ 
+ CFLAGS   ?= $(PORT_CFLAGS)
+ #CFLAGS   += -O3 -g
+ CFLAGS   += -O3
+ CFLAGS   += -march=rv64gc -mabi=lp64d
+ CFLAGS   += -ffast-math
+ CFLAGS   += -funswitch-loops -flto
+@@ -29,28 +34,28 @@ DEFINES   += -DCLOCKS_PER_SEC=1000000
+ DEFINES   += -DPERFORMANCE_RUN=1
+ DEFINES   += -DSEED_METHOD=SEED_ARG
+ DEFINES   += -DITERATIONS=$(ITERATIONS)
+ DEFINES   += -DFLAGS_STR=\"$(FLAGS_STR)\"
+ 
+ CC_OPTS   += $(DEFINES) $(CFLAGS) -I./ -I../
+ 
+ SRCS := $(wildcard ../*.c)
+ SRCS += core_portme.c args.c
+ 
+-.PHONY: all
++.PHONY: all clean
+ 
+ all: coremark.riscv
+ 
+ LOAD = echo "Load handled externally"
+ RUN = echo "Run handled externally"
+ 
+-coremark.riscv:
++coremark.riscv: $(SRCS)
+ 	$(PORT_CC) -o $@ $(SRCS) $(CC_OPTS) $(LD_FLAGS)
+ 
+ clean:
+ 	rm -f *.riscv
+ 
+ # Target : port_pre% and port_post%
+ # # For the purpose of this simple port, no pre or post steps needed.
+ #
+ .PHONY : port_prebuild port_postbuild port_prerun port_postrun port_preload port_postload
+ port_pre% port_post% :
+-- 
+2.50.1 (Apple Git-155)
+
