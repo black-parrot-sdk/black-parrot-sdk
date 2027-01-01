@@ -440,8 +440,11 @@ _build.libperch: export WITH_DRAM_BASE  := $(PLATFORM_DRAM_BASE)
 _build.libperch: export WITH_STACK_SIZE := $(PLATFORM_STACK_SIZE)
 _build.libperch: export WITH_HEAP_SIZE  := $(PLATFORM_HEAP_SIZE)
 _build.libperch: export WITH_BOOT_HART  := $(PLATFORM_BOOT_HART)
+# Builds in place, so clean first: perch.specs and the objects depend on the
+# platform. The host's ar would do on Linux, but macOS's leaves out RISC-V objects.
 _build.libperch:
-	$(MAKE) -j1 -C $(call src,libperch) all install
+	$(MAKE) -C $(call src,libperch) clean
+	$(MAKE) -j1 -C $(call src,libperch) AR=$(PLATFORM_TRIPLE)-ar all install
 
 ##########################################################
 ## Programs

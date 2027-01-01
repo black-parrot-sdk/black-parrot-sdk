@@ -24,11 +24,14 @@ smoke.spike: ## checks that spike runs
 	help=$$($(BP_BIN_DIR)/spike --help 2>&1 || true); grep -qi usage <<< "$$help"
 
 # Compile and link against newlib, PanicRoom (libgloss-dramfs) and libperch
-smoke.gnudramfs: ## compiles and links a bare-metal program
+# (perch.c is the one that needs libperch's functions)
+smoke.gnudramfs: ## compiles and links bare-metal programs
 	mkdir -p $(SMOKE_DIR)
-	$(BP_BIN_DIR)/$(PLATFORM_TRIPLE)-gcc -march=$(PLATFORM_MARCH) -mabi=$(PLATFORM_MABI) \
-		--specs=dramfs.specs --specs=perch.specs -o $(SMOKE_DIR)/hello-elf.riscv $(CI_DIR)/hello.c
-	$(BP_BIN_DIR)/$(PLATFORM_TRIPLE)-readelf -h $(SMOKE_DIR)/hello-elf.riscv | grep -q RISC-V
+	for p in hello perch; do \
+		$(BP_BIN_DIR)/$(PLATFORM_TRIPLE)-gcc -march=$(PLATFORM_MARCH) -mabi=$(PLATFORM_MABI) \
+			--specs=dramfs.specs --specs=perch.specs -o $(SMOKE_DIR)/$$p-elf.riscv $(CI_DIR)/$$p.c; \
+		$(BP_BIN_DIR)/$(PLATFORM_TRIPLE)-readelf -h $(SMOKE_DIR)/$$p-elf.riscv | grep -q RISC-V; \
+	done
 
 smoke.gnulinux: ## compiles and links a static Linux program
 	mkdir -p $(SMOKE_DIR)
