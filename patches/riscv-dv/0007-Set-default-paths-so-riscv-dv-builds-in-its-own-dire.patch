@@ -1,0 +1,40 @@
+From 8ef1a5a9066f1eeb24b104f0de664afc1a4f4d20 Mon Sep 17 00:00:00 2001
+From: Dan Ruelas-Petrisko <petrisko.bsg@gmail.com>
+Date: Thu, 31 Dec 2026 10:12:19 -0800
+Subject: [PATCH] Set default paths so riscv-dv builds in its own directory
+
+The generator's Verilator and UVM come from the SDK's work directory, where build.riscv-dv leaves them.
+---
+ Makefile | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/Makefile b/Makefile
+index dde7a7e..25ad941 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1,10 +1,22 @@
++# Defaults for building in this directory of black-parrot-sdk. The SDK's
++# top-level Makefile exports its own settings, which win over these.
++BP_DIR         ?= $(abspath $(CURDIR)/..)
++BP_INSTALL_DIR ?= $(BP_DIR)/install
++BP_WORK_DIR    ?= $(BP_DIR)/work
++# The Verilator and UVM that the SDK's build.riscv-dv builds and leaves here
++export PATH           := $(BP_WORK_DIR)/riscv-dv/verilator/bin:$(BP_INSTALL_DIR)/bin:$(PATH)
++export UVM_HOME       ?= $(BP_WORK_DIR)/riscv-dv/uvm
++export PYTHON         ?= python3
++export RISCV_GCC      ?= riscv64-unknown-elf-gcc
++export RISCV_OBJCOPY  ?= riscv64-unknown-elf-objcopy
++export RISCV_GCC_OPTS ?= -march=rv64imafdc -mabi=lp64d -specs=dramfs.specs -specs=perch.specs
+ 
+ RISCVDV_TEST_LIST = \
+    riscv_arithmetic_basic_test \
+    riscv_rand_instr_test \
+    riscv_jump_stress_test \
+    riscv_loop_test \
+    riscv_rand_jump_test \
+    riscv_mmu_stress_test \
+    riscv_no_fence_test \
+    riscv_illegal_instr_test \
+-- 
+2.50.1 (Apple Git-155)
+

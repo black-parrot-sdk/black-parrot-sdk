@@ -1,0 +1,70 @@
+From 3151f89ba0b527451e303dce1ddaeecccfff5dea Mon Sep 17 00:00:00 2001
+From: Dan Ruelas-Petrisko <petrisko.bsg@gmail.com>
+Date: Thu, 31 Dec 2026 10:12:19 -0800
+Subject: [PATCH] Set default paths and link the test programs with the dramfs
+ and perch specs
+
+The linker script they used, linker/riscv.ld, no longer exists, and COMMON_RISCV_CFLAGS was never defined.
+---
+ bp_makefile | 15 +++++++++++++--
+ 1 file changed, 13 insertions(+), 2 deletions(-)
+
+diff --git a/bp_makefile b/bp_makefile
+index c167347b..cff51400 100644
+--- a/bp_makefile
++++ b/bp_makefile
+@@ -1,38 +1,49 @@
++# Defaults for building in this directory of black-parrot-sdk. The SDK's
++# top-level Makefile exports its own settings, which win over these.
++BP_DIR         ?= $(abspath $(CURDIR)/..)
++BP_INSTALL_DIR ?= $(BP_DIR)/install
++BP_RISCV_DIR   ?= $(BP_DIR)/riscv
++CROSS_COMPILE  ?= riscv64-unknown-elf-
++export PATH    := $(BP_INSTALL_DIR)/bin:$(PATH)
+ 
+ .PHONY: all
+ 
+ CC     := $(CROSS_COMPILE)gcc
+ AR     := $(CROSS_COMPILE)ar
+ AS     := $(CROSS_COMPILE)as
+ RANLIB := $(CROSS_COMPILE)ranlib
+ LD     := $(CROSS_COMPILE)ld
+ CXX    := $(CROSS_COMPILE)g++
+ 
+ TEST_DIR      := ./wolfcrypt/test
+ BENCHMARK_DIR := ./wolfcrypt/benchmark
+ 
+ COMMON_CFLAGS := -march=rv64imafdc -mabi=lp64d -mcmodel=medany -L$(BP_RISCV_DIR)/lib \
+     -Wl,--whole-archive -lperch -Wl,--no-whole-archive
+ 
++# The specs link newlib, PanicRoom and libperch, with its linker script
++PROG_LDFLAGS := -march=rv64imafdc -mabi=lp64d -mcmodel=medany \
++    --specs=dramfs.specs --specs=perch.specs
++
+ LIB_CFLAGS := $(COMMON_CFLAGS) -Os -fno-common \
+     -DNO_DEV_RANDOM -DWOLFSSL_USER_IO -DNO_WRITEV
+ CONFIG := --disable-shared --enable-static \
+     --disable-filesystem --disable-asyncthreads --enable-singlethreaded \
+     --disable-examples --enable-crypttests --host=riscv64-unknown-elf
+ 
+ all:
+ 	mkdir -p $(BP_RISCV_DIR)
+ 	./autogen.sh && ./configure CC=$(CC) AR=$(AR) \
+         AS=$(AS) RANLIB=$(RANLIB) LD=$(LD) CXX=$(CXX) CFLAGS="$(LIB_CFLAGS)" \
+         $(CONFIG) --prefix=$(BP_RISCV_DIR);
+ 	$(MAKE) && $(MAKE) install
+ 
+ 
+ build_wolfssl_test_benchmark:
+-	$(CC) $(COMMON_RISCV_CFLAGS) -T$(BP_RISCV_DIR)/linker/riscv.ld \
++	$(CC) $(PROG_LDFLAGS) \
+         $(TEST_DIR)/test.o $(BP_RISCV_DIR)/lib/libwolfssl.a -lm \
+         -o ./testwolfcrypt.riscv
+-	$(CC) $(COMMON_RISCV_CFLAGS) \
++	$(CC) $(PROG_LDFLAGS) \
+         $(BENCHMARK_DIR)/benchmark.o $(BP_RISCV_DIR)/lib/libwolfssl.a -lm \
+         -o ./benchmark.riscv
+ 
+-- 
+2.50.1 (Apple Git-155)
+

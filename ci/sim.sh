@@ -3,10 +3,11 @@
 #
 #   ci/sim.sh <dromajo|spike> <list> <riscv-dir> <log-dir>
 #
-# Each list line is "<suite>/<program> [cores]" (cores defaults to 1); the
-# program is <riscv-dir>/<suite>/<program>.riscv. A program passes when it
+# Each list line is "<suite>/<program> [cores [text]]" (cores defaults to 1);
+# the program is <riscv-dir>/<suite>/<program>.riscv. A program passes when it
 # exits 0 and prints the BlackParrot finish line "[CORE<n> FSH] PASS" (and no
-# FAIL). Every program runs; the script fails at the end if any failed.
+# FAIL), and the text if there is one. Every program runs; the script fails at
+# the end if any failed.
 set -uo pipefail
 
 sim=$1 list=$2 riscv_dir=$3 log_dir=$4
@@ -15,7 +16,7 @@ timeout=${SIM_TIMEOUT:-30m}
 mkdir -p "$log_dir"
 failed=()
 total=0
-while read -r prog cores; do
+while read -r prog cores text; do
     case $prog in ''|'#'*) continue ;; esac
     cores=${cores:-1}
     total=$((total + 1))
@@ -35,7 +36,10 @@ while read -r prog cores; do
     # otherwise eat lines of the list this loop reads
     timeout "$timeout" "${cmd[@]}" < /dev/null > "$log" 2>&1
     rc=$?
-    if [ $rc -eq 0 ] && grep -q 'CORE.*FSH.*PASS' "$log" && ! grep -q 'CORE.*FSH.*FAIL' "$log"; then
+    if [ $rc -eq 0 ] && ! grep -qF -- "$text" "$log"; then
+        echo "FAIL $prog ($cores cores): didn't print \"$text\""
+        failed+=("$prog-$cores")
+    elif [ $rc -eq 0 ] && grep -q 'CORE.*FSH.*PASS' "$log" && ! grep -q 'CORE.*FSH.*FAIL' "$log"; then
         echo "PASS $prog ($cores cores)"
     else
         echo "FAIL $prog ($cores cores, exit $rc): ${cmd[*]}"
