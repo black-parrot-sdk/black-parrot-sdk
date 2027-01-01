@@ -1,4 +1,6 @@
 # bp-tests on one core: <suite>/<program> [cores]
+# BlackParrot's default configuration has no PMPs
+# spike: --pmpregions=0
 bp-tests/amo_nonblocking
 bp-tests/cache_flush
 bp-tests/cache_hammer
