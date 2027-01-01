@@ -1,0 +1,154 @@
+From: BlackParrot SDK
+Subject: [PATCH] Fill BlackParrot's parameter ROM
+
+Dromajo's parameter ROM answered only CC_X_DIM and CC_Y_DIM, and was sized
+for an older layout. It now holds every field of bp_proc_param_s for
+e_bp_unicore_cfg, in the SDK's bp_aviary.h layout, and the sentinel that
+black-parrot#1464 put after the last field. CC_X_DIM and CC_Y_DIM still
+follow the number of cores. A narrower read returns part of a word.
+
+diff --git a/include/riscv_machine.h b/include/riscv_machine.h
+index 55e461d..d61656a 100644
+--- a/include/riscv_machine.h
++++ b/include/riscv_machine.h
+@@ -149,7 +149,7 @@ struct RISCVMachine {
+ 
+ // These must be kept up to date with the RTL code and SDK aviary.h
+ #define PARAM_ROM_BASE_ADDR 0x120000
+-#define PARAM_ROM_SIZE 0x012C
++#define PARAM_ROM_SIZE 0x0158
+ #define PARAM_CC_X_DIM 0x0000
+ #define PARAM_CC_Y_DIM 0x0004
+ 
+diff --git a/src/riscv_machine.cpp b/src/riscv_machine.cpp
+index 912c40b..f640fcd 100644
+--- a/src/riscv_machine.cpp
++++ b/src/riscv_machine.cpp
+@@ -617,8 +617,8 @@ static void cfg_write(void *opaque, uint32_t offset, uint32_t val, int size_log2
+ }
+ 
+ static uint32_t param_rom_read(void *opaque, uint32_t offset, int size_log2) {
+-  // Hard-coded for supported BP configurations
+-  // Only implement CC_X_DIM and CC_Y_DIM since those are only used by test programs
++  // CC_X_DIM and CC_Y_DIM follow the number of cores, as in BlackParrot's
++  // multicore configurations; param_rom_table_read answers the other fields
+   RISCVMachine *m = (RISCVMachine *)opaque;
+   if (offset == PARAM_CC_X_DIM) {
+     if (m->ncpus == 1) return 1;
+@@ -649,6 +649,107 @@ static uint32_t param_rom_read(void *opaque, uint32_t offset, int size_log2) {
+   return -1;
+ }
+ 
++/* BlackParrot's parameter ROM: bp_proc_param_s of e_bp_unicore_cfg at
++   black-parrot f088e1c6, one 32-bit word per field in declaration order, then
++   the sentinel "LAST" (black-parrot#1464). The layout is the SDK's bp_aviary.h. */
++static const uint32_t param_rom[PARAM_ROM_SIZE / 4] = {
++    0x00000001,  // 0x000 CC_X_DIM
++    0x00000001,  // 0x004 CC_Y_DIM
++    0x00000000,  // 0x008 IC_Y_DIM
++    0x00000000,  // 0x00c MC_Y_DIM
++    0x00000000,  // 0x010 CAC_X_DIM
++    0x00000000,  // 0x014 SAC_X_DIM
++    0x00000000,  // 0x018 CACC_TYPE
++    0x00000000,  // 0x01c SACC_TYPE
++    0x00000001,  // 0x020 NUM_CCE
++    0x00000002,  // 0x024 NUM_LCE
++    0x00000027,  // 0x028 VADDR_WIDTH
++    0x00000028,  // 0x02c PADDR_WIDTH
++    0x00000021,  // 0x030 DADDR_WIDTH
++    0x00000020,  // 0x034 CADDR_WIDTH
++    0x00000001,  // 0x038 ASID_WIDTH
++    0x00000000,  // 0x03c NUM_PMP
++    0x00000031,  // 0x040 BRANCH_METADATA_FWD_WIDTH
++    0x00000004,  // 0x044 RAS_IDX_WIDTH
++    0x00000009,  // 0x048 BTB_TAG_WIDTH
++    0x00000006,  // 0x04c BTB_IDX_WIDTH
++    0x00000007,  // 0x050 BHT_IDX_WIDTH
++    0x00000004,  // 0x054 BHT_ROW_ELS
++    0x00000002,  // 0x058 GHIST_WIDTH
++    0x00000008,  // 0x05c ITLB_ELS_4K
++    0x00000002,  // 0x060 ITLB_ELS_2M
++    0x00000001,  // 0x064 ITLB_ELS_1G
++    0x00000008,  // 0x068 DTLB_ELS_4K
++    0x00000002,  // 0x06c DTLB_ELS_2M
++    0x00000001,  // 0x070 DTLB_ELS_1G
++    0x00000201,  // 0x074 ICACHE_FEATURES
++    0x00000040,  // 0x078 ICACHE_SETS
++    0x00000008,  // 0x07c ICACHE_ASSOC
++    0x00000200,  // 0x080 ICACHE_BLOCK_WIDTH
++    0x00000080,  // 0x084 ICACHE_FILL_WIDTH
++    0x00000040,  // 0x088 ICACHE_DATA_WIDTH
++    0x00000001,  // 0x08c ICACHE_MSHR
++    0x000001f5,  // 0x090 DCACHE_FEATURES
++    0x00000040,  // 0x094 DCACHE_SETS
++    0x00000008,  // 0x098 DCACHE_ASSOC
++    0x00000200,  // 0x09c DCACHE_BLOCK_WIDTH
++    0x00000080,  // 0x0a0 DCACHE_FILL_WIDTH
++    0x00000040,  // 0x0a4 DCACHE_DATA_WIDTH
++    0x00000001,  // 0x0a8 DCACHE_MSHR
++    0x00000001,  // 0x0ac ACACHE_FEATURES
++    0x00000040,  // 0x0b0 ACACHE_SETS
++    0x00000008,  // 0x0b4 ACACHE_ASSOC
++    0x00000200,  // 0x0b8 ACACHE_BLOCK_WIDTH
++    0x00000080,  // 0x0bc ACACHE_FILL_WIDTH
++    0x00000040,  // 0x0c0 ACACHE_DATA_WIDTH
++    0x00000001,  // 0x0c4 ACACHE_MSHR
++    0x00000000,  // 0x0c8 CCE_TYPE
++    0x00000008,  // 0x0cc CCE_PC_WIDTH
++    0x00000200,  // 0x0d0 BEDROCK_BLOCK_WIDTH
++    0x00000080,  // 0x0d4 BEDROCK_FILL_WIDTH
++    0x000000e5,  // 0x0d8 L2_FEATURES
++    0x00000002,  // 0x0dc L2_SLICES
++    0x00000001,  // 0x0e0 L2_BANKS
++    0x00000080,  // 0x0e4 L2_DATA_WIDTH
++    0x00000100,  // 0x0e8 L2_SETS
++    0x00000004,  // 0x0ec L2_ASSOC
++    0x00000200,  // 0x0f0 L2_BLOCK_WIDTH
++    0x00000080,  // 0x0f4 L2_FILL_WIDTH
++    0x00000008,  // 0x0f8 FE_QUEUE_FIFO_ELS
++    0x00000004,  // 0x0fc FE_CMD_FIFO_ELS
++    0x00000003,  // 0x100 INTEGER_SUPPORT
++    0x0000000f,  // 0x104 MULDIV_SUPPORT
++    0x00000007,  // 0x108 FPU_SUPPORT
++    0x00000001,  // 0x10c COMPRESSED_SUPPORT
++    0x0000000b,  // 0x110 BITMANIP_SUPPORT
++    0x00000000,  // 0x114 ASYNC_COH_CLK
++    0x00000080,  // 0x118 COH_NOC_FLIT_WIDTH
++    0x00000003,  // 0x11c COH_NOC_CID_WIDTH
++    0x00000004,  // 0x120 COH_NOC_LEN_WIDTH
++    0x00000020,  // 0x124 COH_NOC_MAX_CREDITS
++    0x00000000,  // 0x128 ASYNC_MEM_CLK
++    0x00000080,  // 0x12c MEM_NOC_FLIT_WIDTH
++    0x00000003,  // 0x130 MEM_NOC_CID_WIDTH
++    0x00000003,  // 0x134 MEM_NOC_DID_WIDTH
++    0x00000004,  // 0x138 MEM_NOC_LEN_WIDTH
++    0x00000020,  // 0x13c MEM_NOC_MAX_CREDITS
++    0x00000000,  // 0x140 ASYNC_DMA_CLK
++    0x00000080,  // 0x144 DMA_NOC_FLIT_WIDTH
++    0x00000003,  // 0x148 DMA_NOC_CID_WIDTH
++    0x00000004,  // 0x14c DMA_NOC_LEN_WIDTH
++    0x00000020,  // 0x150 DMA_NOC_MAX_CREDITS
++    0x4c415354,  // 0x154 SENTINEL
++};
++
++static uint32_t param_rom_table_read(void *opaque, uint32_t offset, int size_log2) {
++    uint32_t word = offset & ~3;
++    if (word == PARAM_CC_X_DIM || word == PARAM_CC_Y_DIM)
++        return param_rom_read(opaque, offset, size_log2);
++
++    uint32_t val = param_rom[word / 4] >> ((offset & 3) * 8);
++    return size_log2 >= 2 ? val : val & ((1U << (8 << size_log2)) - 1);
++}
++
+ static uint8_t *get_ram_ptr(RISCVMachine *s, uint64_t paddr) {
+     PhysMemoryRange *pr = get_phys_mem_range(s->mem_map, paddr);
+     if (!pr || !pr->is_ram)
+@@ -1518,7 +1619,7 @@ RISCVMachine *virt_machine_init(const VirtMachineParams *p) {
+                         PARAM_ROM_SIZE,
+                         s,
+                         DefaultInitFunc,
+-                        param_rom_read,
++                        param_rom_table_read,
+                         DefaultWriteFunc,
+                         DefaultTickFunc,
+                         DEVIO_SIZE32 | DEVIO_SIZE16 | DEVIO_SIZE8);
