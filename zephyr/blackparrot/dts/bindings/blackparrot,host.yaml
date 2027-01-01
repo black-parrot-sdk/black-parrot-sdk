@@ -1,0 +1,12 @@
+# Copyright (c) 2024 University of Washington
+# SPDX-License-Identifier: Apache-2.0
+
+description: BlackParrot host finish registers, one per hart, which end the simulation
+
+compatible: "blackparrot,host"
+
+include: base.yaml
+
+properties:
+  reg:
+    required: true

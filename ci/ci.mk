@@ -24,11 +24,14 @@ smoke.spike: ## checks that spike runs
 	help=$$($(BP_BIN_DIR)/spike --help 2>&1 || true); grep -qi usage <<< "$$help"
 
 # Compile and link against newlib, PanicRoom (libgloss-dramfs) and libperch
-smoke.gnudramfs: ## compiles and links a bare-metal program
+# (perch.c is the one that needs libperch's functions)
+smoke.gnudramfs: ## compiles and links bare-metal programs
 	mkdir -p $(SMOKE_DIR)
-	$(BP_BIN_DIR)/$(PLATFORM_TRIPLE)-gcc -march=$(PLATFORM_MARCH) -mabi=$(PLATFORM_MABI) \
-		--specs=dramfs.specs --specs=perch.specs -o $(SMOKE_DIR)/hello-elf.riscv $(CI_DIR)/hello.c
-	$(BP_BIN_DIR)/$(PLATFORM_TRIPLE)-readelf -h $(SMOKE_DIR)/hello-elf.riscv | grep -q RISC-V
+	for p in hello perch; do \
+		$(BP_BIN_DIR)/$(PLATFORM_TRIPLE)-gcc -march=$(PLATFORM_MARCH) -mabi=$(PLATFORM_MABI) \
+			--specs=dramfs.specs --specs=perch.specs -o $(SMOKE_DIR)/$$p-elf.riscv $(CI_DIR)/$$p.c; \
+		$(BP_BIN_DIR)/$(PLATFORM_TRIPLE)-readelf -h $(SMOKE_DIR)/$$p-elf.riscv | grep -q RISC-V; \
+	done
 
 smoke.gnulinux: ## compiles and links a static Linux program
 	mkdir -p $(SMOKE_DIR)
@@ -62,26 +65,30 @@ SUBMODULES := $(shell git -C $(TOP) config -f .gitmodules --get-regexp '\.path$$
 tags.riscv-gnu-toolchain := ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}$$
 tags.wolfssl             := ^v[0-9]+(\.[0-9]+)+-stable$$
 tags.lwip                := ^STABLE-[0-9]+(_[0-9]+)+_RELEASE$$
+tags.linux/buildroot     := ^[0-9]{4}\.[0-9]{2}(\.[0-9]+)?$$
+tags.linux/opensbi       := ^v[0-9]+(\.[0-9]+)+$$
+tags.zephyr/zephyr       := ^v[0-9]+(\.[0-9]+)+$$
 
-# Submodules CI doesn't build (SPEC needs licensed sources; the rest aren't in
-# CI yet): their bump PRs need a manual check, so they never auto-merge
-UNTESTED := wolfssl lwip spec2000 spec2006 spec2017 zephyr yocto
+# Submodules CI doesn't build (SPEC needs licensed sources, Yocto takes hours;
+# the rest aren't in CI yet): their bump PRs need a manual check, so they never auto-merge
+UNTESTED := wolfssl lwip spec2000 spec2006 spec2017 yocto/bitbake yocto/openembedded-core
 
-.PHONY: versions bump-list $(addprefix bump.,$(SUBMODULES))
+.PHONY: versions bump-list $(foreach s,$(SUBMODULES),bump.$(s) bump-untested.$(s))
 
 versions: ## prints the release tag (or commit and date) each submodule is pinned to
 	@cd $(TOP) && for d in $(SUBMODULES); do \
 		sha=$$(git ls-files -s $$d | cut -d' ' -f2); \
 		v=$$(git -C $$d describe --tags --exact-match $$sha 2>/dev/null || \
 			git -C $$d log -1 --format='%h (%cs)' $$sha 2>/dev/null || echo $$sha); \
-		printf '%-20s %s\n' $$d "$$v"; \
+		printf '%-24s %s\n' $$d "$$v"; \
 	done
 
 # For the Bump workflow: the submodules as a JSON array, and which are untested
 bump-list:
 	@printf '%s\n' $(SUBMODULES) | jq -R . | jq -sc .
 
-bump-untested.%:
+# (static pattern rules: an implicit one doesn't match names with a slash)
+$(addprefix bump-untested.,$(SUBMODULES)): bump-untested.%:
 	@echo $(if $(filter $*,$(UNTESTED)),true,false)
 
 # Stages the new submodule commit (see ci/bump.sh); never moves backwards

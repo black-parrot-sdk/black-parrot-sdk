@@ -1,0 +1,300 @@
+From: BlackParrot SDK
+Subject: [PATCH] Model BlackParrot's external interrupt lines
+
+BlackParrot's CLINT has an M-mode external interrupt line at 0xc000 and an
+S-mode one at 0xc008, both driven by software. Dromajo modeled them wrong:
+- The S-mode line never reached mip.SEIP, and the M-mode line set SEIP as
+  well as MEIP. Each line now drives its own bit.
+- A read of a line returned 0 with a warning. It now returns the line in
+  bit 0, so a program that polls for its write to land no longer spins
+  forever, logging a warning per read.
+- mip.SEIP reads as the software-writable bit ORed with the S-mode line,
+  and the read-modify-write of CSRRS and CSRRC takes the software bit alone
+  (Privileged spec, Machine Interrupt Registers). Dromajo kept one bit.
+
+---
+diff --git a/include/dromajo_template.h b/include/dromajo_template.h
+index 9b1a7ad..d063101 100644
+--- a/include/dromajo_template.h
++++ b/include/dromajo_template.h
+@@ -1324,24 +1324,29 @@ int no_inline glue(riscv_cpu_interp, XLEN)(RISCVCPUState *s, int n_cycles) {
+                             int delta = s->insn_counter - insn_counter_start;
+                             assert(delta >= 0);
+                             s->mcycle += delta;
+                             s->minstret += delta;
+                         }
+                         insn_counter_start = s->insn_counter; /* counted up to here */
+                         if (csr_read(s, funct3, &val2, imm, (rs1 != 0)))
+                             goto illegal_insn;
+                         val2 = (intx_t)val2;
+                         if (rs1 != 0) {
++                            /* mip and sip: the read-modify-write takes SEIP's
++                               software bit, not the line */
++                            target_ulong old = val2;
++                            if (imm == 0x344 || imm == 0x144)
++                                old = (old & ~MIP_SEIP) | (s->seip_sw ? MIP_SEIP : 0);
+                             if (funct3 == 2)
+-                                val = val2 | val;
++                                val = old | val;
+                             else
+-                                val = val2 & ~val;
++                                val = old & ~val;
+                             err = csr_write(s, funct3, imm, val);
+                             if (err >= 0 && imm == 0xb02 && !s->stop_the_counter)
+                                 s->minstret--; /* the write is final: this instruction is not counted */
+                             if (err == -2)
+                                 goto mmu_exception;
+                             if (err < 0)
+                                 goto illegal_insn;
+                         } else {
+                             err = 0;
+                         }
+diff --git a/include/riscv_cpu.h b/include/riscv_cpu.h
+index 07af416..820a3f3 100644
+--- a/include/riscv_cpu.h
++++ b/include/riscv_cpu.h
+@@ -283,20 +283,24 @@ typedef struct RISCVCPUState {
+     target_ulong scause;
+     target_ulong stval;
+     uint64_t     satp; /* currently 64 bit physical addresses max */
+     uint32_t     scounteren;
+ 
+     target_ulong dcsr;      // Debug CSR 0x7b0 (debug spec only)
+     target_ulong dpc;       // Debug DPC 0x7b1 (debug spec only)
+     target_ulong dscratch;  // Debug dscratch 0x7b2 (debug spec only)
+     target_ulong dscratch1; // Debug dscratch1 0x7b3
+     BOOL         halt_request;  // BlackParrot's debug interrupt (CLINT 0xd000)
++    // mip.SEIP reads as the software-writable bit ORed with BlackParrot's
++    // S-mode external interrupt line (CLINT 0xc008)
++    BOOL         seip_sw;
++    BOOL         seip_line;
+     int          single_step;   // STEP_NONE, STEP_STEPPING (after dret) or STEP_STEPPED
+ 
+     uint32_t plic_enable_irq[2];
+ 
+     /*
+      * "The SC must fail if a store to the reservation set from
+      * another hart can be observed to occur between the LR and SC."
+      *
+      * To achieve this in a scalable and low-overhead way we maintain
+      * a sequence number for global memory and one per reservation.
+@@ -334,20 +338,21 @@ typedef struct RISCVCPUState {
+     void *ext_cpu_state;
+ } RISCVCPUState;
+ 
+ RISCVCPUState *riscv_cpu_init(RISCVMachine *machine, int hartid);
+ void           riscv_cpu_end(RISCVCPUState *s);
+ int            riscv_cpu_interp(RISCVCPUState *s, int n_cycles);
+ uint64_t       riscv_cpu_get_cycles(RISCVCPUState *s);
+ void           riscv_cpu_set_mip(RISCVCPUState *s, uint32_t mask);
+ void           riscv_cpu_reset_mip(RISCVCPUState *s, uint32_t mask);
+ uint32_t       riscv_cpu_get_mip(RISCVCPUState *s);
++void           riscv_cpu_set_seip_line(RISCVCPUState *s, BOOL line);
+ BOOL           riscv_cpu_get_power_down(RISCVCPUState *s);
+ uint32_t       riscv_cpu_get_misa(RISCVCPUState *s);
+ void           riscv_cpu_flush_tlb_write_range_ram(RISCVCPUState *s, uint8_t *ram_ptr, size_t ram_size);
+ void           riscv_set_pc(RISCVCPUState *s, uint64_t pc);
+ uint64_t       riscv_get_pc(RISCVCPUState *s);
+ uint64_t       riscv_get_reg(RISCVCPUState *s, int rn);
+ uint64_t       riscv_get_reg_previous(RISCVCPUState *s, int rn);
+ uint64_t       riscv_get_fpreg(RISCVCPUState *s, int rn);
+ void           riscv_set_reg(RISCVCPUState *s, int rn, uint64_t val);
+ void           riscv_dump_regs(RISCVCPUState *s);
+diff --git a/src/riscv_cpu.cpp b/src/riscv_cpu.cpp
+index 4788251..d2b7a29 100644
+--- a/src/riscv_cpu.cpp
++++ b/src/riscv_cpu.cpp
+@@ -1669,20 +1669,27 @@ static void unpack_pmpaddrs(RISCVCPUState *s) {
+                 }
+                 s->pmp_n++;
+                 break;
+             }
+         }
+     }
+ 
+     tlb_flush_all(s);  // The TLB partically caches PMP decisions
+ }
+ 
++static void update_seip(RISCVCPUState *s) {
++    if (s->seip_sw || s->seip_line)
++        riscv_cpu_set_mip(s, MIP_SEIP);
++    else
++        riscv_cpu_reset_mip(s, MIP_SEIP);
++}
++
+ /* return -1 if invalid CSR, 0 if OK, -2 if CSR raised an exception,
+  * 2 if TLBs have been flushed. */
+ static int csr_write(RISCVCPUState *s, uint32_t funct3, uint32_t csr, target_ulong val) {
+     target_ulong mask;
+ 
+ #if defined(DUMP_CSR)
+     fprintf(dromajo_stderr, "csr_write: hardid=%d csr=0x%03x val=0x", (int)s->mhartid, csr);
+     print_target_ulong(val);
+     fprintf(dromajo_stderr, "\n");
+ #endif
+@@ -1748,20 +1755,24 @@ static int csr_write(RISCVCPUState *s, uint32_t funct3, uint32_t csr, target_ulo
+         case 0x140: s->sscratch = val; break;
+         case 0x141:
+             s->sepc = val & (s->misa & MCPUID_C ? ~1 : ~3);
+             s->sepc = SEPC_TRUNCATE(s->sepc);
+             break;
+         case 0x142: s->scause = val & SCAUSE_MASK; break;
+         case 0x143: s->stval = STVAL_TRUNCATE(val); break;
+         case 0x144: /* sip */
+             mask   = s->mideleg;
+             s->mip = s->mip & ~mask | val & mask;
++            if (mask & MIP_SEIP) {
++                s->seip_sw = (val & MIP_SEIP) != 0;
++                update_seip(s);
++            }
+             break;
+         case 0x180:
+             if (s->priv == PRV_S && s->mstatus & MSTATUS_TVM)
+                 return -1;
+             {
+                 uint64_t mode = (val >> 60) & 15;
+                 if (mode == 0 || mode == 8 || mode == 9)
+                     s->satp = val & SATP_MASK;
+             }
+             /* no ASID implemented [yet] */
+@@ -1795,20 +1806,22 @@ static int csr_write(RISCVCPUState *s, uint32_t funct3, uint32_t csr, target_ulo
+         case 0x340: s->mscratch = val; break;
+         case 0x341:
+             s->mepc = val & (s->misa & MCPUID_C ? ~1 : ~3);
+             s->mepc = MEPC_TRUNCATE(s->mepc);
+             break;
+         case 0x342: s->mcause = val & MCAUSE_MASK; break;
+         case 0x343: s->mtval = MTVAL_TRUNCATE(val); break;
+         case 0x344:
+             mask   = /* MEIP | */ MIP_SEIP | /*MIP_UEIP | MTIP | */ MIP_STIP | /*MIP_UTIP | MSIP | */ MIP_SSIP /*| MIP_USIP*/;
+             s->mip = s->mip & ~mask | val & mask;
++            s->seip_sw = (val & MIP_SEIP) != 0;
++            update_seip(s);
+             break;
+ 
+         case 0x7a0:  // tselect
+             s->tselect = val % MAX_TRIGGERS;
+             break;
+ 
+         case 0x7a1: {  // tdata1
+             // Only support No Trigger and MControl
+             // SW can write type and mcontrol bits M and EXECUTE
+             // mask 0010 0 000100 0....0 0011 1011 111 ==
+@@ -2335,20 +2348,25 @@ uint64_t riscv_cpu_get_cycles(RISCVCPUState *s) { return s->mcycle; }
+ 
+ void riscv_cpu_set_mip(RISCVCPUState *s, uint32_t mask) {
+     s->mip |= mask;
+     /* exit from power down if an interrupt is pending */
+     if (s->power_down_flag && (s->mip & s->mie) != 0 && (s->machine->common.pending_interrupt != -1 || !s->machine->common.cosim))
+         s->power_down_flag = FALSE;
+ }
+ 
+ void riscv_cpu_reset_mip(RISCVCPUState *s, uint32_t mask) { s->mip &= ~mask; }
+ 
++void riscv_cpu_set_seip_line(RISCVCPUState *s, BOOL line) {
++    s->seip_line = line;
++    update_seip(s);
++}
++
+ uint32_t riscv_cpu_get_mip(RISCVCPUState *s) { return s->mip; }
+ 
+ BOOL riscv_cpu_get_power_down(RISCVCPUState *s) { return s->power_down_flag; }
+ 
+ RISCVCPUState *riscv_cpu_init(RISCVMachine *machine, int hartid) {
+     RISCVCPUState *s      = (RISCVCPUState *)mallocz(sizeof *s);
+     s->machine            = machine;
+     s->mem_map            = machine->mem_map;
+     s->pc                 = machine->reset_vector;
+     s->priv               = PRV_M;
+diff --git a/src/riscv_machine.cpp b/src/riscv_machine.cpp
+index 1c16865..ccb01f7 100644
+--- a/src/riscv_machine.cpp
++++ b/src/riscv_machine.cpp
+@@ -203,24 +203,25 @@ static void uart_write(void *opaque, uint32_t offset, uint32_t val, int size_log
+  * d008 debug hart 1
+  *
+  * An access reads or writes only the bytes it covers, at any offset: a write
+  * leaves the register's other bytes alone. msip, meip and seip are bit 0, so
+  * only a write of byte 0 changes them.
+  */
+ static void plic_set_irq(void *opaque, int irq_num, int state);
+ 
+ static void clint_init(void *opaque) {
+     RISCVMachine *m = (RISCVMachine *)opaque;
++    // irq 0 (0xc000) is the M-mode line and drives MEIP (ctx 1); irq 1 (0xc008)
++    // is the S-mode line and drives SEIP (ctx 0)
+     for (int hartid = 0; hartid < m->ncpus; ++hartid) {
+-        for (int ctx = 0; ctx < 2; ++ctx) {
+-            m->cpu_state[hartid]->plic_enable_irq[ctx] = 1;
+-        }
++        m->cpu_state[hartid]->plic_enable_irq[0] = 1 << 1;
++        m->cpu_state[hartid]->plic_enable_irq[1] = 1 << 0;
+     }
+ }
+ 
+ static uint32_t clint_read(void *opaque, uint32_t offset, int size_log2) {
+     RISCVMachine *m = (RISCVMachine *)opaque;
+     uint32_t      val;
+ 
+     if (0 <= offset && offset < 0x4000) {
+         int hartid = offset >> 2;
+         if (m->ncpus <= hartid) {
+@@ -234,20 +235,23 @@ static uint32_t clint_read(void *opaque, uint32_t offset, int size_log2) {
+         uint64_t mtime = m->cpu_state[0]->mcycle / RTC_FREQ_DIV;  // WARNING: mcycle may need to move to RISCVMachine
+         val            = mtime >> ((offset & 7) * 8);
+     } else if (0x4000 <= offset && offset < 0xbff8) {
+         int hartid = (offset - 0x4000) >> 3;
+         if (m->ncpus <= hartid) {
+             vm_error("%s: MSIP access for hartid:%d which is beyond ncpus\n", __func__, hartid);
+             val = 0;
+         } else {
+             val = m->cpu_state[hartid]->timecmp >> ((offset & 7) * 8);
+         }
++    } else if (0xc000 <= offset && offset < 0xd000) {
++        int irq_num = ((offset - 0xc000) >> 3) & 0x1;  // 0 M-mode or 1 S-mode
++        val         = (offset & 7) == 0 && ((m->plic_pending_irq >> irq_num) & 1);
+     } else if (0xd000 <= offset && offset < 0xe000) {
+         int hartid = (offset - 0xd000) >> 3;
+         val        = (offset & 7) == 0 && hartid < m->ncpus && m->cpu_state[hartid]->halt_request;
+     } else {
+         vm_error("clint_read to unmanaged address CLINT_BASE+0x%x\n", offset);
+         val = 0;
+     }
+ 
+ #ifdef DUMP_CLINT
+     vm_error("clint_read: offset=%x val=%x\n", offset, val);
+@@ -326,28 +330,26 @@ static void clint_write(void *opaque, uint32_t offset, uint32_t val, int size_lo
+ 
+ #ifdef DUMP_CLINT
+     vm_error("clint_write: offset=%x val=%x\n", offset, val);
+ #endif
+ }
+ 
+ static void plic_update_mip(RISCVMachine *s, int hartid) {
+     uint32_t       mask = s->plic_pending_irq & ~s->plic_served_irq;
+     RISCVCPUState *cpu  = s->cpu_state[hartid];
+ 
+-    for (int ctx = 0; ctx < 2; ++ctx) {
+-        unsigned mip_mask = ctx == 0 ? MIP_SEIP : MIP_MEIP;
+-
+-        if (mask & cpu->plic_enable_irq[ctx]) {
+-            riscv_cpu_set_mip(cpu, mip_mask);
+-        } else {
+-            riscv_cpu_reset_mip(cpu, mip_mask);
+-        }
++    // SEIP also has a software-writable bit
++    riscv_cpu_set_seip_line(cpu, (mask & cpu->plic_enable_irq[0]) != 0);
++    if (mask & cpu->plic_enable_irq[1]) {
++        riscv_cpu_set_mip(cpu, MIP_MEIP);
++    } else {
++        riscv_cpu_reset_mip(cpu, MIP_MEIP);
+     }
+ }
+ 
+ static uint32_t plic_read(void *opaque, uint32_t offset, int size_log2) {
+     uint32_t      val = 0;
+     RISCVMachine *s   = (RISCVMachine *)opaque;
+ 
+     assert(size_log2 == 2);
+     if (PLIC_PRIORITY_BASE <= offset && offset < PLIC_PRIORITY_BASE + (PLIC_NUM_SOURCES << 2)) {
+         uint32_t irq = (offset - PLIC_PRIORITY_BASE) >> 2;
