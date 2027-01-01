@@ -1,0 +1,157 @@
+From: BlackParrot SDK
+Subject: [PATCH] Model BlackParrot's configuration registers
+
+BlackParrot's configuration registers (bp_me_cfg_slice) are at 0x200000.
+Dromajo had no device there, so loads returned 0 and stores were dropped.
+They now hold what bp_nonsynth_cfg_loader leaves for a program: npc at the
+start of DRAM, caches and CCE in normal mode, and no domains enabled.
+
+npc, hio_mask and the three modes can be written, and keep only the bits
+BlackParrot has. As in BlackParrot, a 32-bit access reaches one half of a
+register and leaves the other (bp-tests clint_32b_access, cases 13 to 15).
+The IDs and freeze read as 0, for tile 0 running, and ignore writes.
+
+diff --git a/include/riscv_machine.h b/include/riscv_machine.h
+index 8759d83..55e461d 100644
+--- a/include/riscv_machine.h
++++ b/include/riscv_machine.h
+@@ -115,6 +115,13 @@ struct RISCVMachine {
+     uint64_t mtime_stopped;
+     uint32_t mtimesel;
+ 
++    /* BlackParrot's writable configuration registers (see CFG_BASE_ADDR) */
++    uint64_t cfg_npc;
++    uint64_t cfg_hio_mask;
++    uint64_t cfg_icache_mode;
++    uint64_t cfg_dcache_mode;
++    uint64_t cfg_cce_mode;
++
+     uint64_t initrd_start;
+ 
+     /* Whether to keep running the simulation globally */
+@@ -156,6 +163,28 @@ struct RISCVMachine {
+ #define HOST_SIG       0x4000
+ #define HOST_PUTINT    0x5000
+ 
++// BlackParrot's configuration registers (bp_me_cfg_slice), 64 bits each
++#define CFG_BASE_ADDR       0x00200000
++#define CFG_SIZE            0x00100000
++#define CFG_REG_FREEZE      0x0008
++#define CFG_REG_NPC         0x0010
++#define CFG_REG_CORE_ID     0x0018
++#define CFG_REG_DID         0x0020
++#define CFG_REG_CORD        0x0028
++#define CFG_REG_HOST_DID    0x0030
++#define CFG_REG_HIO_MASK    0x0038
++#define CFG_REG_ICACHE_ID   0x0200
++#define CFG_REG_ICACHE_MODE 0x0208
++#define CFG_REG_DCACHE_ID   0x0400
++#define CFG_REG_DCACHE_MODE 0x0408
++#define CFG_REG_CCE_ID      0x0600
++#define CFG_REG_CCE_MODE    0x0608
++
++// BlackParrot's unicore address widths; paddr[39:33] (hio) selects the domain
++#define BP_VADDR_WIDTH 39
++#define BP_DADDR_WIDTH 33
++#define BP_HIO_WIDTH   7
++
+ // CPU_FREQUENCY is a u32, so less than 4GHz
+ #define CPU_FREQUENCY 18000000
+ #define RTC_FREQ       1000000
+diff --git a/src/riscv_machine.cpp b/src/riscv_machine.cpp
+index 8a23fa0..912c40b 100644
+--- a/src/riscv_machine.cpp
++++ b/src/riscv_machine.cpp
+@@ -548,6 +548,74 @@ static void host_write(void *opaque, uint32_t offset, uint32_t val, int size_log
+   }
+ }
+ 
++/* BlackParrot's configuration registers, as bp_nonsynth_cfg_loader leaves them
++   for a program: running from DRAM, caches and CCE in normal mode, no domains
++   enabled. A 32-bit access reaches one half of a register. The IDs and the
++   freeze bit read as 0 (tile 0, running); writes to them are ignored. */
++static void cfg_init(void *opaque) {
++    RISCVMachine *m    = (RISCVMachine *)opaque;
++    m->cfg_npc         = RAM_BASE_ADDR;
++    m->cfg_hio_mask    = 0;
++    m->cfg_icache_mode = 1;
++    m->cfg_dcache_mode = 1;
++    m->cfg_cce_mode    = 1;
++}
++
++static uint64_t *cfg_reg(RISCVMachine *m, uint32_t reg, uint64_t *width_mask) {
++    switch (reg) {
++        case CFG_REG_NPC: *width_mask = (1ULL << BP_VADDR_WIDTH) - 1; return &m->cfg_npc;
++        case CFG_REG_HIO_MASK: *width_mask = (1ULL << BP_HIO_WIDTH) - 1; return &m->cfg_hio_mask;
++        case CFG_REG_ICACHE_MODE: *width_mask = 3; return &m->cfg_icache_mode;
++        case CFG_REG_DCACHE_MODE: *width_mask = 3; return &m->cfg_dcache_mode;
++        case CFG_REG_CCE_MODE: *width_mask = 1; return &m->cfg_cce_mode;
++        default: return NULL;
++    }
++}
++
++static bool cfg_reg_read_only(uint32_t reg) {
++    switch (reg) {
++        case CFG_REG_FREEZE:
++        case CFG_REG_CORE_ID:
++        case CFG_REG_DID:
++        case CFG_REG_CORD:
++        case CFG_REG_HOST_DID:
++        case CFG_REG_ICACHE_ID:
++        case CFG_REG_DCACHE_ID:
++        case CFG_REG_CCE_ID: return true;
++        default: return false;
++    }
++}
++
++static uint32_t cfg_read(void *opaque, uint32_t offset, int size_log2) {
++    RISCVMachine *m = (RISCVMachine *)opaque;
++    uint32_t      reg = offset & ~7;
++    uint64_t      width_mask, val = 0;
++    uint64_t *    r = cfg_reg(m, reg, &width_mask);
++
++    if (r)
++        val = *r;
++    else if (!cfg_reg_read_only(reg))
++        vm_error("cfg_read to unimplemented register CFG_BASE_ADDR+0x%x\n", offset);
++
++    val >>= (offset & 7) * 8;
++    return size_log2 >= 2 ? (uint32_t)val : val & ((1U << (8 << size_log2)) - 1);
++}
++
++static void cfg_write(void *opaque, uint32_t offset, uint32_t val, int size_log2) {
++    RISCVMachine *m = (RISCVMachine *)opaque;
++    uint32_t      reg = offset & ~7;
++    uint64_t      width_mask;
++    uint64_t *    r = cfg_reg(m, reg, &width_mask);
++
++    if (r) {
++        int      shift = (offset & 7) * 8;
++        uint64_t bytes = (size_log2 >= 2 ? 0xffffffffULL : (1ULL << (8 << size_log2)) - 1) << shift;
++        *r             = ((*r & ~bytes) | (((uint64_t)val << shift) & bytes)) & width_mask;
++    } else if (!cfg_reg_read_only(reg)) {
++        vm_error("cfg_write to unimplemented register CFG_BASE_ADDR+0x%x\n", offset);
++    }
++}
++
+ static uint32_t param_rom_read(void *opaque, uint32_t offset, int size_log2) {
+   // Hard-coded for supported BP configurations
+   // Only implement CC_X_DIM and CC_Y_DIM since those are only used by test programs
+@@ -1433,6 +1501,17 @@ RISCVMachine *virt_machine_init(const VirtMachineParams *p) {
+                         DefaultTickFunc,
+                         DEVIO_SIZE32 | DEVIO_SIZE16 | DEVIO_SIZE8);
+ 
++    // BlackParrot Configuration Registers
++    cpu_register_device(s->mem_map,
++                        CFG_BASE_ADDR,
++                        CFG_SIZE,
++                        s,
++                        cfg_init,
++                        cfg_read,
++                        cfg_write,
++                        DefaultTickFunc,
++                        DEVIO_SIZE32 | DEVIO_SIZE16 | DEVIO_SIZE8);
++
+     // BlackParrot Parameter ROM
+     cpu_register_device(s->mem_map,
+                         PARAM_ROM_BASE_ADDR,

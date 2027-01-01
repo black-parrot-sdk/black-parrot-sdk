@@ -1,0 +1,33 @@
+From: BlackParrot SDK
+Subject: [PATCH] Fault on BlackParrot domains that cfg.hio_mask doesn't
+ enable
+
+BlackParrot uses paddr[39:33] (hio) to name off-chip domains, one bit each.
+A load or store faults when it names a domain that the configuration
+register hio_mask doesn't enable, and a fetch faults outside domain 0
+(bp_mmu). Dromajo treated these addresses as MMIO that reads 0 and drops
+stores, so nothing faulted. Accesses to enabled domains still do that.
+
+diff --git a/src/riscv_cpu.cpp b/src/riscv_cpu.cpp
+index d2b7a29..c7448ba 100644
+--- a/src/riscv_cpu.cpp
++++ b/src/riscv_cpu.cpp
+@@ -273,9 +273,17 @@ bool riscv_cpu_pmp_access_ok(RISCVCPUState *s, uint64_t paddr, size_t size, pmpc
+ // considered pmp blocked, sets fail to false - otherwise NULL address
+ // is returned no matter the mapping of the requested address
+ // and fail is set to true
++// BlackParrot's domains (bp_mmu): paddr[39:33] (hio) has a bit per domain.
++// A load or store faults when it names a domain that cfg.hio_mask doesn't
++// enable, and a fetch outside domain 0 faults. Enabled domains are off-chip.
++static inline bool bp_domain_fault(RISCVCPUState *s, uint64_t paddr, pmpcfg_t perm) {
++    uint64_t hio = (paddr >> BP_DADDR_WIDTH) & ((1 << BP_HIO_WIDTH) - 1);
++    return (perm & PMPCFG_X) ? hio != 0 : (hio & ~s->machine->cfg_hio_mask) != 0;
++}
++
+ static inline PhysMemoryRange *get_phys_mem_range_pmp(RISCVCPUState *s, uint64_t paddr, size_t size, pmpcfg_t perm, bool *fail) {
+     *fail = false;
+-    if (!riscv_cpu_pmp_access_ok(s, paddr, size, perm)) {
++    if (!riscv_cpu_pmp_access_ok(s, paddr, size, perm) || bp_domain_fault(s, paddr, perm)) {
+         *fail = true;
+         return NULL;
+     } else

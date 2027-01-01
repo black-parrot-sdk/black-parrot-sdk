@@ -1,0 +1,88 @@
+From: BlackParrot SDK
+Subject: [PATCH] Advance mtime while a hart runs
+
+Dromajo runs up to 10,000 instructions at a time and counted hart 0's
+instructions into mtime only after each run. A program that waited in a
+loop and then read mtime saw the time from before the loop (bp-tests
+clint_32b_access, case 12), unless traced one instruction at a time.
+mtime now counts hart 0's instructions up to its latest load or store.
+
+diff --git a/include/dromajo_template.h b/include/dromajo_template.h
+index 76a2b08..93a96c1 100644
+--- a/include/dromajo_template.h
++++ b/include/dromajo_template.h
+@@ -987,6 +987,7 @@ int no_inline glue(riscv_cpu_interp, XLEN)(RISCVCPUState *s, int n_cycles) {
+                 }
+                 NEXT_INSN;
+             case 0x03: /* load */
++                s->insn_counter = GET_INSN_COUNTER(); /* mtime counts up to here */
+                 funct3 = (insn >> 12) & 7;
+                 imm    = (int32_t)insn >> 20;
+                 addr   = read_reg(rs1) + imm;
+@@ -1058,6 +1059,7 @@ int no_inline glue(riscv_cpu_interp, XLEN)(RISCVCPUState *s, int n_cycles) {
+                     write_reg(rd, val);
+                 NEXT_INSN;
+             case 0x23: /* store */
++                s->insn_counter = GET_INSN_COUNTER(); /* mtime counts up to here */
+                 funct3 = (insn >> 12) & 7;
+                 imm    = rd | ((insn >> (25 - 5)) & 0xfe0);
+                 imm    = (imm << 20) >> 20;
+diff --git a/include/riscv_machine.h b/include/riscv_machine.h
+index 346bef7..8759d83 100644
+--- a/include/riscv_machine.h
++++ b/include/riscv_machine.h
+@@ -106,9 +106,10 @@ struct RISCVMachine {
+     uint64_t clint_base_addr;
+     uint64_t clint_size;
+ 
+-    /* BlackParrot's mtime: its own register, rtc_ticks / RTC_FREQ_DIV + mtime_offset
+-       while it runs, mtime_stopped while mtimesel is 3. rtc_ticks counts hart 0's
+-       instructions and WFI cycles; unlike mcycle, software can't write or inhibit it */
++    /* BlackParrot's mtime: its own register, (hart 0's instructions + rtc_ticks) /
++       RTC_FREQ_DIV + mtime_offset while it runs, mtime_stopped while mtimesel is 3.
++       rtc_ticks counts hart 0's cycles in WFI; unlike mcycle, software can't write
++       or inhibit either */
+     uint64_t rtc_ticks;
+     uint64_t mtime_offset;
+     uint64_t mtime_stopped;
+diff --git a/src/dromajo_main.cpp b/src/dromajo_main.cpp
+index 08c5297..e6222b4 100644
+--- a/src/dromajo_main.cpp
++++ b/src/dromajo_main.cpp
+@@ -508,10 +508,7 @@ BOOL virt_machine_run(RISCVMachine *s, int hartid, int n_cycles) {
+         if (hartid == 0)
+             s->rtc_ticks += n_cycles;
+     } else {
+-        uint64_t insns = cpu->insn_counter;
+         riscv_cpu_interp64(cpu, n_cycles);
+-        if (hartid == 0)
+-            s->rtc_ticks += cpu->insn_counter - insns;
+     }
+     if (s->htif_tohost_addr) {
+         uint32_t tohost;
+diff --git a/src/riscv_machine.cpp b/src/riscv_machine.cpp
+index 59ce64d..8a23fa0 100644
+--- a/src/riscv_machine.cpp
++++ b/src/riscv_machine.cpp
+@@ -95,15 +95,19 @@ enum {
+     SIFIVE_UART_IP_RXWM = 2  /* Receive watermark interrupt pending */
+ };
+ 
++/* Time passes with hart 0's instructions, counted up to its latest load or
++   store, and with its cycles in WFI */
++static uint64_t rtc_now(RISCVMachine *m) { return m->cpu_state[0]->insn_counter + m->rtc_ticks; }
++
+ static uint64_t rtc_get_time(RISCVMachine *m) {
+     if (m->mtimesel == 3)
+         return m->mtime_stopped;
+-    return m->rtc_ticks / RTC_FREQ_DIV + m->mtime_offset;
++    return rtc_now(m) / RTC_FREQ_DIV + m->mtime_offset;
+ }
+ 
+ static void rtc_set_time(RISCVMachine *m, uint64_t mtime) {
+     m->mtime_stopped = mtime;
+-    m->mtime_offset  = mtime - m->rtc_ticks / RTC_FREQ_DIV;
++    m->mtime_offset  = mtime - rtc_now(m) / RTC_FREQ_DIV;
+ }
+ 
+ /* MTIP is the level mtime >= mtimecmp, as in BlackParrot's CLINT */
