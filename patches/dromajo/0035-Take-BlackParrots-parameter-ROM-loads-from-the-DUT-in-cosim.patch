@@ -1,0 +1,32 @@
+From: BlackParrot SDK
+Subject: [PATCH] Take BlackParrot's parameter ROM loads from the DUT in cosim
+
+The ROM describes the DUT's configuration, and Dromajo's table matches only
+e_bp_unicore_cfg, so cosimulation compared other configurations' fields
+against the wrong values. The ROM now takes its loads from the DUT in
+cosimulation (DEVIO_DUT_LOADS), as the other tiles' CLINTs do. Standalone
+Dromajo still answers from the table.
+
+diff --git a/src/riscv_machine.cpp b/src/riscv_machine.cpp
+index de321eb..e0af867 100644
+--- a/src/riscv_machine.cpp
++++ b/src/riscv_machine.cpp
+@@ -1657,7 +1657,8 @@ RISCVMachine *virt_machine_init(const VirtMachineParams *p) {
+                         DefaultTickFunc,
+                         DEVIO_SIZE32 | DEVIO_SIZE16 | DEVIO_SIZE8);
+ 
+-    // BlackParrot Parameter ROM
++    // BlackParrot Parameter ROM. It describes the DUT's configuration, and the
++    // table matches only e_bp_unicore_cfg, so cosimulation takes its loads from the DUT
+     cpu_register_device(s->mem_map,
+                         PARAM_ROM_BASE_ADDR,
+                         PARAM_ROM_SIZE,
+@@ -1666,7 +1667,7 @@ RISCVMachine *virt_machine_init(const VirtMachineParams *p) {
+                         param_rom_table_read,
+                         DefaultWriteFunc,
+                         DefaultTickFunc,
+-                        DEVIO_SIZE32 | DEVIO_SIZE16 | DEVIO_SIZE8);
++                        DEVIO_SIZE32 | DEVIO_SIZE16 | DEVIO_SIZE8 | DEVIO_DUT_LOADS);
+ 
+     for (int j = 1; j < 32; j++) {
+         irq_init(&s->plic_irq[j], plic_set_irq, s, j);
