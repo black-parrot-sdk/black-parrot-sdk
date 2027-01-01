@@ -592,12 +592,12 @@ _build.riscv-dv:
 	PATH=$(w)/verilator/bin:$$PATH $(MAKE) -C $(call src,riscv-dv)
 	$(call install_progs,riscv-dv)
 
-# Linux for 1, 2 and 4 cores, which by default shuts down right after booting
+# Linux for 1, 2, 4 and 32 cores, which by default shuts down right after booting
 # (linux/README.md has the options)
 _build.linux:
-	$(foreach n,1 2 4,$(MAKE) -C $(call src,linux) OPENSBI_NCPUS=$(n) linux-$(n).riscv;)
+	$(foreach n,1 2 4 32,$(MAKE) -C $(call src,linux) OPENSBI_NCPUS=$(n) linux-$(n).riscv;)
 	mkdir -p $(call out,linux)
-	cp $(foreach n,1 2 4,$(call src,linux)/linux-$(n).riscv) $(call out,linux)
+	cp $(foreach n,1 2 4 32,$(call src,linux)/linux-$(n).riscv) $(call out,linux)
 
 _build.zephyr _build.yocto: _build.%:
 	$(MAKE) -C $(call src,$*) install

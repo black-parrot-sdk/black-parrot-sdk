@@ -5,9 +5,12 @@ Each BlackParrot tile has its own CLINT, 0x1000000 apart, which holds one
 hart's registers. Spike had tile 0's, with the other harts' registers in it
 as in the standard CLINT, and an access to another tile's trapped.
 
-Now hart n's registers are also at CLINT_BASE + n * 0x1000000, except for
-hart 12, where Spike's PLIC is. The standard layout still works. mtime and
-the external interrupt lines remain shared between the harts.
+Now hart n's registers are also at CLINT_BASE + n * 0x1000000. The
+standard layout still works. mtime and the external interrupt lines remain
+shared between the harts.
+
+Spike's PLIC covered tile 12's CLINT, so it's now 3 MiB rather than 16 MiB.
+That's still enough for 128 harts.
 
 ---
 diff --git a/riscv/clint.cc b/riscv/clint.cc
@@ -140,10 +143,10 @@ index 39386a3a..20066e43 100644
    bool mmode;
  
 diff --git a/riscv/platform.h b/riscv/platform.h
-index e3fdc3c4..5d7a9b9e 100644
+index e3fdc3c4..60ef0dc7 100644
 --- a/riscv/platform.h
 +++ b/riscv/platform.h
-@@ -1,20 +1,21 @@
+@@ -1,26 +1,28 @@
  // See LICENSE for license details.
  #ifndef _RISCV_PLATFORM_H
  #define _RISCV_PLATFORM_H
@@ -160,16 +163,24 @@ index e3fdc3c4..5d7a9b9e 100644
  #define BP_CFG_BASE        0x200000
  #define BP_CFG_SIZE        0x0F0000
  #define PLIC_BASE          0x0c000000
- #define PLIC_SIZE          0x01000000
+-#define PLIC_SIZE          0x01000000
++/* enough for 128 harts; the CLINT of BlackParrot tile 12 comes right after it */
++#define PLIC_SIZE          0x00300000
  #define PLIC_NDEV          31
  #define PLIC_PRIO_BITS     4
  #define NS16550_BASE       0x10000000
  #define NS16550_SIZE       0x100
+ #define NS16550_REG_SHIFT  0
+ #define NS16550_REG_IO_WIDTH 1
+ #define NS16550_INTERRUPT_ID 1
+ #define EXT_IO_BASE       0x100000000
+ #define DRAM_BASE         0x080000000
+ #define DEBUG_START        0x0
 diff --git a/riscv/sim.cc b/riscv/sim.cc
-index 95403049..ed41b7ce 100644
+index 95403049..13a34bd5 100644
 --- a/riscv/sim.cc
 +++ b/riscv/sim.cc
-@@ -250,20 +250,26 @@ sim_t::sim_t(const cfg_t *cfg, bool halted,
+@@ -250,20 +250,24 @@ sim_t::sim_t(const cfg_t *cfg, bool halted,
      reg_t device_base = 0;
      abstract_device_t* device = factory->parse_from_fdt(fdt, this, &device_base, sargs);
      if (device) {
@@ -181,10 +192,8 @@ index 95403049..ed41b7ce 100644
          assert(!clint);
          clint = std::static_pointer_cast<clint_t>(dev_ptr);
 +        for (const auto& [hart_id, hart] : harts) {
-+          reg_t base = device_base + hart_id * TILE_SIZE;
-+          // Spike's PLIC is where tile 12 would be
-+          if (hart_id != 0 && (base + CLINT_SIZE <= PLIC_BASE || base >= PLIC_BASE + PLIC_SIZE))
-+            add_device(base, std::make_shared<tile_clint_t>(clint, hart_id));
++          if (hart_id != 0)
++            add_device(device_base + hart_id * TILE_SIZE, std::make_shared<tile_clint_t>(clint, hart_id));
 +        }
        }
  

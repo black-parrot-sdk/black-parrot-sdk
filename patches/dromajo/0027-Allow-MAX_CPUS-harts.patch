@@ -1,0 +1,33 @@
+From: BlackParrot SDK
+Subject: [PATCH] Allow MAX_CPUS harts
+
+MAX_CPUS is 32, but --ncpus=32 was refused. Every array of harts has room for
+MAX_CPUS of them.
+---
+diff --git a/src/dromajo_main.cpp b/src/dromajo_main.cpp
+index a4d7096..c1cb12d 100644
+--- a/src/dromajo_main.cpp
++++ b/src/dromajo_main.cpp
+@@ -911,21 +911,21 @@ RISCVMachine *virt_machine_main(int argc, char **argv) {
+ #endif
+ 
+     /* override some config parameters */
+     if (memory_addr_override)
+         p->ram_base_addr = memory_addr_override;
+     if (memory_size_override)
+         p->ram_size = memory_size_override << 20;
+ 
+     if (ncpus)
+         p->ncpus = ncpus;
+-    if (p->ncpus >= MAX_CPUS)
++    if (p->ncpus > MAX_CPUS)
+         usage(prog, "ncpus limit reached (MAX_CPUS).  Increase MAX_CPUS");
+ 
+     if (p->ncpus == 0)
+         p->ncpus = 1;
+ 
+     // All or nothing right now
+     if (pmp_enable)
+ 	p->pmps = 16;
+     else
+ 	p->pmps = 0;

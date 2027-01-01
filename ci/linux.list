@@ -1,5 +1,6 @@
-# Linux (OpenSBI + kernel + Buildroot) booted on 1, 2 and 4 cores, all of which
+# Linux (OpenSBI + kernel + Buildroot) booted on 1, 2, 4 and 32 cores, all of which
 # must come online
 linux/linux-1 1 Brought up 1 node, 1 CPU
 linux/linux-2 2 Brought up 1 node, 2 CPUs
 linux/linux-4 4 Brought up 1 node, 4 CPUs
+linux/linux-32 32 Brought up 1 node, 32 CPUs
