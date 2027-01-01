@@ -1,0 +1,220 @@
+From: BlackParrot SDK
+Subject: [PATCH] Model BlackParrot's configuration registers, I/O domains and tile devices
+
+The bp_cfg device at 0x200000 held no registers: a load left its
+destination unwritten, a store was dropped, and each access printed a line.
+Tile 0's devices after the CLINT and BlackParrot's I/O domains weren't
+mapped, so accesses to them trapped.
+
+- The configuration registers are 64 bits wide; a 32-bit access reads or
+  writes one half. npc (0x10, 39 bits, reset 0x80000000), hio_mask (0x38,
+  7 bits, reset 0) and the I$, D$ and CCE modes (0x208, 0x408 and 0x608,
+  reset 1, the normal mode) hold what is written. freeze, core_id, did,
+  cord, host_did, the cache and CCE ids, and unused offsets read as 0.
+- An address whose bits 39:33 are nonzero is in an I/O domain, one bit per
+  domain. A load or store to a domain that hio_mask leaves out faults, as
+  on BlackParrot; one to a domain that it includes goes off-chip, where
+  nothing answers here, so loads read 0 and stores are dropped. A fetch
+  from any domain faults.
+- Tile 0's devices 4 to 15 (0x400000 to 0xffffff) are BlackParrot's L2
+  configuration slices, whose commands act on an L2 cache that Spike
+  doesn't have, and its loopback device. Loads read 0 and stores are
+  dropped.
+
+---
+diff --git a/riscv/bp_cfg.cc b/riscv/bp_cfg.cc
+index 0b9276f1..60be4707 100644
+--- a/riscv/bp_cfg.cc
++++ b/riscv/bp_cfg.cc
+@@ -1,4 +1,5 @@
+ #include <sys/time.h>
++#include <cstring>
+ #include <sstream>
+ #include "devices.h"
+ #include "processor.h"
+@@ -7,21 +8,77 @@
+ #include "term.h"
+ #include "dts.h"
+ 
++// The values BlackParrot's registers have when a program starts:
++//   bp_nonsynth_cfg_loader leaves npc at the start of DRAM and the caches and
++//   the CCE in their normal modes
+ bp_cfg_t::bp_cfg_t(const simif_t* sim)
++  : sim(sim), npc(0x80000000), hio_mask(0), icache_mode(1), dcache_mode(1), cce_mode(1)
+ {
++}
+ 
++// The writable registers and their widths. The others (freeze, core_id, did,
++//   cord, host_did and the cache and CCE ids) and unused offsets read as 0.
++uint64_t* bp_cfg_t::reg(reg_t offset, uint64_t* mask)
++{
++  switch (offset) {
++    case 0x0010: *mask = (uint64_t(1) << 39) - 1; return &npc;
++    case 0x0038: *mask = 0x7f; return &hio_mask;
++    case 0x0208: *mask = 0x3; return &icache_mode;
++    case 0x0408: *mask = 0x3; return &dcache_mode;
++    case 0x0608: *mask = 0x1; return &cce_mode;
++    default: return nullptr;
++  }
+ }
+ 
+ bool bp_cfg_t::load(reg_t addr, size_t len, uint8_t* bytes)
+ {
+-    std::cerr << std::hex << "bp_cfg_read: " << addr << std::endl;
+-    return true;
++  if (len > 8)
++    return false;
++  uint64_t mask;
++  const uint64_t* r = reg(addr & ~reg_t(7), &mask);
++  read_little_endian_reg(r ? *r : uint64_t(0), addr, len, bytes);
++  return true;
+ }
+ 
+ bool bp_cfg_t::store(reg_t addr, size_t len, const uint8_t* bytes)
+ {
+-    std::cerr << std::hex << "bp_cfg_write: " << addr << std::endl;
+-    return true;
++  if (len > 8)
++    return false;
++  uint64_t mask;
++  if (uint64_t* r = reg(addr & ~reg_t(7), &mask)) {
++    write_little_endian_reg(r, addr, len, bytes);
++    *r &= mask;
++  }
++  return true;
++}
++
++bool bp_domain_t::enabled(reg_t addr) const
++{
++  return !(((BP_DOMAIN_BASE + addr) >> BP_DOMAIN_SHIFT) & ~cfg->get_hio_mask());
++}
++
++bool bp_domain_t::load(reg_t addr, size_t len, uint8_t* bytes)
++{
++  if (!enabled(addr))
++    return false;
++  memset(bytes, 0, len);
++  return true;
++}
++
++bool bp_domain_t::store(reg_t addr, size_t UNUSED len, const uint8_t* UNUSED bytes)
++{
++  return enabled(addr);
++}
++
++bool bp_loopback_t::load(reg_t UNUSED addr, size_t len, uint8_t* bytes)
++{
++  memset(bytes, 0, len);
++  return true;
++}
++
++bool bp_loopback_t::store(reg_t UNUSED addr, size_t UNUSED len, const uint8_t* UNUSED bytes)
++{
++  return true;
+ }
+ 
+ void bp_cfg_t::tick(reg_t rtc_ticks)
+diff --git a/riscv/devices.h b/riscv/devices.h
+index 39386a3a..cdce80da 100644
+--- a/riscv/devices.h
++++ b/riscv/devices.h
+@@ -162,6 +162,8 @@ class plic_t : public abstract_device_t, public abstract_interrupt_controller_t
+                      reg_t offset, uint32_t val);
+ };
+ 
++// BlackParrot's configuration registers (device 2 of a tile). Each is 64 bits
++//   wide; a 32-bit access reads or writes one half.
+ class bp_cfg_t : public abstract_device_t {
+  public:
+   bp_cfg_t(const simif_t*);
+@@ -169,8 +171,46 @@ class bp_cfg_t : public abstract_device_t {
+   bool store(reg_t addr, size_t len, const uint8_t* bytes) override;
+   void tick(reg_t rtc_ticks) override;
+   reg_t size() { return BP_CFG_SIZE; }
++  // The I/O domains that loads and stores may reach, one bit per domain
++  uint64_t get_hio_mask() const { return hio_mask; }
+  private:
++  uint64_t* reg(reg_t offset, uint64_t* mask);
+   const simif_t* sim;
++  uint64_t npc;
++  uint64_t hio_mask;
++  uint64_t icache_mode;
++  uint64_t dcache_mode;
++  uint64_t cce_mode;
++};
++
++// BlackParrot's I/O domains: paddr[39:33] holds one bit per domain. A load or
++//   store to a domain that cfg.hio_mask leaves out faults; one to a domain
++//   that it includes goes off-chip, where nothing answers here: loads read 0
++//   and stores are dropped. A fetch from any domain faults (sim_t::mmio_fetch).
++#define BP_DOMAIN_SHIFT    33
++#define BP_DOMAIN_BASE     (reg_t(1) << BP_DOMAIN_SHIFT)
++#define BP_DOMAIN_SIZE     ((reg_t(1) << 40) - BP_DOMAIN_BASE)
++class bp_domain_t : public abstract_device_t {
++ public:
++  bp_domain_t(const bp_cfg_t* cfg) : cfg(cfg) {}
++  bool load(reg_t addr, size_t len, uint8_t* bytes) override;
++  bool store(reg_t addr, size_t len, const uint8_t* bytes) override;
++  reg_t size() override { return BP_DOMAIN_SIZE; }
++ private:
++  bool enabled(reg_t addr) const;
++  const bp_cfg_t* cfg;
++};
++
++// Tile 0's devices 4 to 15: BlackParrot's L2 configuration slices, whose
++//   commands act on an L2 cache that Spike doesn't have, and its loopback
++//   device. Loads read 0 and stores are dropped.
++#define BP_LOOPBACK_BASE   0x400000
++#define BP_LOOPBACK_SIZE   0xc00000
++class bp_loopback_t : public abstract_device_t {
++ public:
++  bool load(reg_t addr, size_t len, uint8_t* bytes) override;
++  bool store(reg_t addr, size_t len, const uint8_t* bytes) override;
++  reg_t size() override { return BP_LOOPBACK_SIZE; }
+ };
+ 
+ class host_t : public abstract_device_t {
+diff --git a/riscv/sim.cc b/riscv/sim.cc
+index 95403049..02a15e31 100644
+--- a/riscv/sim.cc
++++ b/riscv/sim.cc
+@@ -275,6 +275,12 @@ sim_t::sim_t(const cfg_t *cfg, bool halted,
+       }
+     }
+   }
++
++  // BlackParrot's I/O domains, and the devices of tile 0 after its CLINT
++  if (bp_cfg) {
++    add_device(BP_DOMAIN_BASE, std::make_shared<bp_domain_t>(bp_cfg.get()));
++    add_device(BP_LOOPBACK_BASE, std::make_shared<bp_loopback_t>());
++  }
+ }
+ 
+ sim_t::~sim_t()
+@@ -356,6 +362,14 @@ void sim_t::set_procs_debug(bool value)
+     procs[i]->set_debug(value);
+ }
+ 
++// BlackParrot faults a fetch from any I/O domain, whatever cfg.hio_mask holds
++bool sim_t::mmio_fetch(reg_t paddr, size_t len, uint8_t* bytes)
++{
++  if (bp_cfg && paddr - BP_DOMAIN_BASE < BP_DOMAIN_SIZE)
++    return false;
++  return mmio_load(paddr, len, bytes);
++}
++
+ bool sim_t::mmio_load(reg_t paddr, size_t len, uint8_t* bytes)
+ {
+   if (paddr + len < paddr)
+diff --git a/riscv/sim.h b/riscv/sim.h
+index 34467af8..e6cb4265 100644
+--- a/riscv/sim.h
++++ b/riscv/sim.h
+@@ -111,6 +111,7 @@ private:
+   virtual char* addr_to_mem(reg_t paddr) override;
+ 
+   // memory-mapped I/O routines
++  virtual bool mmio_fetch(reg_t paddr, size_t len, uint8_t* bytes) override;
+   virtual bool mmio_load(reg_t paddr, size_t len, uint8_t* bytes) override;
+   virtual bool mmio_store(reg_t paddr, size_t len, const uint8_t* bytes) override;
+   void set_rom();

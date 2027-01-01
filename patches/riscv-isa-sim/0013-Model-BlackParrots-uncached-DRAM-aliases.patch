@@ -1,0 +1,89 @@
+From: BlackParrot SDK
+Subject: [PATCH] Model BlackParrot's uncached DRAM aliases
+
+BlackParrot sees DRAM three times: cached from 0x8000_0000, bypassing the
+L1 caches from 0x1_0000_0000 and bypassing the L2 too from 0x1_8000_0000.
+Spike mapped only the first, so a load or store to an uncached alias, such
+as the ones in bp-tests' mc_uncached_store_deadlock, trapped.
+
+The two uncached windows are now DRAM again from 0x8000_0000, as
+BlackParrot's testbench DRAM sees them. Spike has no caches, so they are
+plain aliases; a program that expects an L1 to keep a stale copy across an
+uncached write, as the second half of bp-tests' l2_uncached does, still
+sees the new value.
+
+---
+diff --git a/riscv/bp_cfg.cc b/riscv/bp_cfg.cc
+index 60be4707..7a886d07 100644
+--- a/riscv/bp_cfg.cc
++++ b/riscv/bp_cfg.cc
+@@ -81,6 +81,29 @@ bool bp_loopback_t::store(reg_t UNUSED addr, size_t UNUSED len, const uint8_t* U
+   return true;
+ }
+ 
++char* bp_dram_alias_t::mem(reg_t addr)
++{
++  return sim->addr_to_mem(DRAM_BASE + (addr & 0x7fffffff));
++}
++
++bool bp_dram_alias_t::load(reg_t addr, size_t len, uint8_t* bytes)
++{
++  char* m = mem(addr);
++  if (!m)
++    return false;
++  memcpy(bytes, m, len);
++  return true;
++}
++
++bool bp_dram_alias_t::store(reg_t addr, size_t len, const uint8_t* bytes)
++{
++  char* m = mem(addr);
++  if (!m)
++    return false;
++  memcpy(m, bytes, len);
++  return true;
++}
++
+ void bp_cfg_t::tick(reg_t rtc_ticks)
+ {
+ 
+diff --git a/riscv/devices.h b/riscv/devices.h
+index 780ce360..bdca0e73 100644
+--- a/riscv/devices.h
++++ b/riscv/devices.h
+@@ -213,6 +213,23 @@ class bp_loopback_t : public abstract_device_t {
+   reg_t size() override { return BP_LOOPBACK_SIZE; }
+ };
+ 
++// BlackParrot's uncached views of DRAM: 0x1_0000_0000 to 0x1_7fff_ffff
++//   bypasses the L1 caches, and 0x1_8000_0000 to 0x1_ffff_ffff the L2 too.
++//   Each is DRAM again from 0x8000_0000, as BlackParrot's testbench DRAM sees
++//   it. Spike has no caches, so both are plain aliases.
++#define BP_DRAM_ALIAS_BASE 0x100000000
++#define BP_DRAM_ALIAS_SIZE 0x100000000
++class bp_dram_alias_t : public abstract_device_t {
++ public:
++  bp_dram_alias_t(simif_t* sim) : sim(sim) {}
++  bool load(reg_t addr, size_t len, uint8_t* bytes) override;
++  bool store(reg_t addr, size_t len, const uint8_t* bytes) override;
++  reg_t size() override { return BP_DRAM_ALIAS_SIZE; }
++ private:
++  char* mem(reg_t addr);
++  simif_t* sim;
++};
++
+ class host_t : public abstract_device_t {
+  public:
+   host_t(const simif_t*);
+diff --git a/riscv/sim.cc b/riscv/sim.cc
+index 02a15e31..6be7d250 100644
+--- a/riscv/sim.cc
++++ b/riscv/sim.cc
+@@ -280,6 +280,7 @@ sim_t::sim_t(const cfg_t *cfg, bool halted,
+   if (bp_cfg) {
+     add_device(BP_DOMAIN_BASE, std::make_shared<bp_domain_t>(bp_cfg.get()));
+     add_device(BP_LOOPBACK_BASE, std::make_shared<bp_loopback_t>());
++    add_device(BP_DRAM_ALIAS_BASE, std::make_shared<bp_dram_alias_t>(this));
+   }
+ }
+ 
