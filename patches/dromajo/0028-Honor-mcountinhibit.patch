@@ -1,0 +1,149 @@
+From: BlackParrot SDK
+Subject: [PATCH] Honor mcountinhibit
+
+Dromajo kept mcountinhibit, but mcycle and minstret counted regardless.
+mcountinhibit.CY now stops mcycle, also while a hart waits in WFI, and
+mcountinhibit.IR stops minstret (Privileged spec, Machine Counter-Inhibit
+Register). mtime no longer follows mcycle (patch 0027), so inhibiting
+mcycle doesn't stop the timer.
+
+---
+diff --git a/include/dromajo_template.h b/include/dromajo_template.h
+index d063101..76a2b08 100644
+--- a/include/dromajo_template.h
++++ b/include/dromajo_template.h
+@@ -1285,29 +1285,31 @@ int no_inline glue(riscv_cpu_interp, XLEN)(RISCVCPUState *s, int n_cycles) {
+                     val = rs1;
+                 else
+                     val = read_reg(rs1);
+                 funct3 &= 3;
+                 switch (funct3) {
+                     case 1: /* csrrw */
+                         s->insn_counter = GET_INSN_COUNTER();
+                         if (!s->stop_the_counter) {
+                             int delta = s->insn_counter - insn_counter_start;
+                             assert(delta >= 0);
+-                            s->mcycle += delta;
+-                            s->minstret += delta;
++                            if (!(s->mcountinhibit & 1)) /* mcountinhibit.CY */
++                                s->mcycle += delta;
++                            if (!(s->mcountinhibit & 4)) /* mcountinhibit.IR */
++                                s->minstret += delta;
+                         }
+                         insn_counter_start = s->insn_counter; /* counted up to here */
+                         if (csr_read(s, funct3, &val2, imm, TRUE))
+                             goto illegal_insn;
+                         val2 = (intx_t)val2;
+                         err  = csr_write(s, funct3, imm, val);
+-                        if (err >= 0 && imm == 0xb02 && !s->stop_the_counter)
++                        if (err >= 0 && imm == 0xb02 && !s->stop_the_counter && !(s->mcountinhibit & 4))
+                             s->minstret--; /* the write is final: this instruction is not counted */
+                         if (err == -2)
+                             goto mmu_exception;
+                         if (err < 0)
+                             goto illegal_insn;
+                         if (rd != 0)
+                             write_reg(rd, val2);
+                         insn_counter_addend = s->insn_counter + n_cycles;
+                         if (err > 0) {
+                             s->pc = GET_PC() + 4;
+@@ -1316,39 +1318,41 @@ int no_inline glue(riscv_cpu_interp, XLEN)(RISCVCPUState *s, int n_cycles) {
+                             else
+                                 goto done_interp;
+                         }
+                         break;
+                     case 2: /* csrrs */
+                     case 3: /* csrrc */
+                         s->insn_counter = GET_INSN_COUNTER();
+                         if (!s->stop_the_counter) {
+                             int delta = s->insn_counter - insn_counter_start;
+                             assert(delta >= 0);
+-                            s->mcycle += delta;
+-                            s->minstret += delta;
++                            if (!(s->mcountinhibit & 1)) /* mcountinhibit.CY */
++                                s->mcycle += delta;
++                            if (!(s->mcountinhibit & 4)) /* mcountinhibit.IR */
++                                s->minstret += delta;
+                         }
+                         insn_counter_start = s->insn_counter; /* counted up to here */
+                         if (csr_read(s, funct3, &val2, imm, (rs1 != 0)))
+                             goto illegal_insn;
+                         val2 = (intx_t)val2;
+                         if (rs1 != 0) {
+                             /* mip and sip: the read-modify-write takes SEIP's
+                                software bit, not the line */
+                             target_ulong old = val2;
+                             if (imm == 0x344 || imm == 0x144)
+                                 old = (old & ~MIP_SEIP) | (s->seip_sw ? MIP_SEIP : 0);
+                             if (funct3 == 2)
+                                 val = old | val;
+                             else
+                                 val = old & ~val;
+                             err = csr_write(s, funct3, imm, val);
+-                            if (err >= 0 && imm == 0xb02 && !s->stop_the_counter)
++                            if (err >= 0 && imm == 0xb02 && !s->stop_the_counter && !(s->mcountinhibit & 4))
+                                 s->minstret--; /* the write is final: this instruction is not counted */
+                             if (err == -2)
+                                 goto mmu_exception;
+                             if (err < 0)
+                                 goto illegal_insn;
+                         } else {
+                             err = 0;
+                         }
+                         if (rd != 0)
+                             write_reg(rd, val2);
+@@ -2048,22 +2052,24 @@ exception:
+     /* we exit because XLEN may have changed */
+ 
+ done_interp:
+     n_cycles--;
+ 
+ the_end:
+     s->insn_counter = GET_INSN_COUNTER();
+     if (!s->stop_the_counter) {
+         int delta = s->insn_counter - insn_counter_start;
+         assert(delta >= 0);
+-        s->mcycle += delta;
+-        s->minstret += delta;
++        if (!(s->mcountinhibit & 1)) /* mcountinhibit.CY */
++            s->mcycle += delta;
++        if (!(s->mcountinhibit & 4)) /* mcountinhibit.IR */
++            s->minstret += delta;
+     }
+ 
+     if (unlikely(s->single_step == STEP_STEPPED))
+         enter_debug_mode(s, DCSR_CAUSE_STEP);
+ 
+     return insn_executed;
+ }
+ 
+ #undef uintx_t
+ #undef intx_t
+diff --git a/src/dromajo_main.cpp b/src/dromajo_main.cpp
+index 5290791..08c5297 100644
+--- a/src/dromajo_main.cpp
++++ b/src/dromajo_main.cpp
+@@ -496,21 +496,22 @@ void dw_apb_uart_poll(void *dw_apb_uart);
+ 
+ BOOL virt_machine_run(RISCVMachine *s, int hartid, int n_cycles) {
+     (void)virt_machine_get_sleep_duration(s, hartid, MAX_SLEEP_TIME);
+ 
+     RISCVCPUState *cpu = s->cpu_state[hartid];
+     if (riscv_cpu_get_power_down(cpu) && ((cpu->mip & cpu->mie) != 0 || cpu->halt_request))
+         cpu->power_down_flag = FALSE;
+     if (riscv_cpu_get_power_down(cpu) && !s->common.cosim) {
+         /* A hart waiting in WFI retires nothing, but time still passes, so
+            its timer interrupt can wake it */
+-        cpu->mcycle += n_cycles;
++        if (!(cpu->mcountinhibit & 1))
++            cpu->mcycle += n_cycles;
+         if (hartid == 0)
+             s->rtc_ticks += n_cycles;
+     } else {
+         uint64_t insns = cpu->insn_counter;
+         riscv_cpu_interp64(cpu, n_cycles);
+         if (hartid == 0)
+             s->rtc_ticks += cpu->insn_counter - insns;
+     }
+     if (s->htif_tohost_addr) {
+         uint32_t tohost;

@@ -97,5 +97,8 @@ bp-tests/mip_seip_rmw
 bp-tests/mip_sip_line_read
 bp-tests/s_external_interrupt
 bp-tests/s_mideleg
+# BlackParrot's mtime and mcountinhibit (Dromajo patches 0027 and 0028)
+bp-tests/mtime_write
+bp-tests/counter_width_64b
 # Its uncached store needs BlackParrot's uncached DRAM alias, which Spike doesn't map
 bp-tests/mc_uncached_store_deadlock 4
