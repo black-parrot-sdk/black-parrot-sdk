@@ -1,0 +1,275 @@
+From: BlackParrot SDK
+Subject: [PATCH] Model BlackParrot's mtime and mtimesel
+
+BlackParrot's CLINT keeps mtime in a 64-bit register of its own, and
+mtimesel (0x8000) stops it (3) or runs it. Dromajo derived mtime from
+hart 0's mcycle:
+- A write of mtime rewrote mcycle, and large values overflowed when
+  scaled to cycles. Writes of less than 32 bits replaced a whole half,
+  and writes at other offsets were dropped. A write now changes the
+  bytes it covers and leaves mcycle alone.
+- MTIP was set once mtime reached mtimecmp, compared as signed, and
+  cleared only by a write of mtimecmp. After a write of mtime or
+  mtimecmp it now follows mtime >= mtimecmp, unsigned, as BlackParrot's
+  timer_irq_o does: a write of mtime below mtimecmp clears it.
+- A write of mtimesel went to the mtimecmp of hart 2048. mtimesel is
+  now bits 1:0 at 0x8000.
+
+mtime still advances once per RTC_FREQ_DIV of hart 0's instructions and
+WFI cycles, now in a counter of its own that software can't write or
+inhibit.
+
+---
+diff --git a/include/riscv_machine.h b/include/riscv_machine.h
+index 965d2c5..346bef7 100644
+--- a/include/riscv_machine.h
++++ b/include/riscv_machine.h
+@@ -99,20 +99,28 @@ struct RISCVMachine {
+     /* Bootrom Params */
+     bool compact_bootrom;
+     bool bootrom_loaded;
+ 
+     /* PLIC/CLINT Params */
+     uint64_t plic_base_addr;
+     uint64_t plic_size;
+     uint64_t clint_base_addr;
+     uint64_t clint_size;
+ 
++    /* BlackParrot's mtime: its own register, rtc_ticks / RTC_FREQ_DIV + mtime_offset
++       while it runs, mtime_stopped while mtimesel is 3. rtc_ticks counts hart 0's
++       instructions and WFI cycles; unlike mcycle, software can't write or inhibit it */
++    uint64_t rtc_ticks;
++    uint64_t mtime_offset;
++    uint64_t mtime_stopped;
++    uint32_t mtimesel;
++
+     uint64_t initrd_start;
+ 
+     /* Whether to keep running the simulation globally */
+     bool keep_going;
+ 
+     /* running total of instructions */
+     uint64_t totalinsns;
+ 
+     /* Append to misa custom extensions */
+     bool custom_extension;
+diff --git a/src/dromajo_main.cpp b/src/dromajo_main.cpp
+index a4d7096..5290791 100644
+--- a/src/dromajo_main.cpp
++++ b/src/dromajo_main.cpp
+@@ -494,25 +494,30 @@ void *dw_apb_uart0;
+ 
+ void dw_apb_uart_poll(void *dw_apb_uart);
+ 
+ BOOL virt_machine_run(RISCVMachine *s, int hartid, int n_cycles) {
+     (void)virt_machine_get_sleep_duration(s, hartid, MAX_SLEEP_TIME);
+ 
+     RISCVCPUState *cpu = s->cpu_state[hartid];
+     if (riscv_cpu_get_power_down(cpu) && ((cpu->mip & cpu->mie) != 0 || cpu->halt_request))
+         cpu->power_down_flag = FALSE;
+     if (riscv_cpu_get_power_down(cpu) && !s->common.cosim) {
+-        /* A hart waiting in WFI retires nothing, but time (mtime follows
+-           mcycle) still passes, so its timer interrupt can wake it */
++        /* A hart waiting in WFI retires nothing, but time still passes, so
++           its timer interrupt can wake it */
+         cpu->mcycle += n_cycles;
++        if (hartid == 0)
++            s->rtc_ticks += n_cycles;
+     } else {
++        uint64_t insns = cpu->insn_counter;
+         riscv_cpu_interp64(cpu, n_cycles);
++        if (hartid == 0)
++            s->rtc_ticks += cpu->insn_counter - insns;
+     }
+     if (s->htif_tohost_addr) {
+         uint32_t tohost;
+         bool     fail = true;
+         tohost        = riscv_phys_read_u32(s->cpu_state[hartid], s->htif_tohost_addr, &fail);
+         if (!fail && tohost & 1) {
+             if (tohost != 1)
+                 cpu->benchmark_exit_code = tohost;
+             return false;
+         }
+diff --git a/src/riscv_machine.cpp b/src/riscv_machine.cpp
+index ccb01f7..59ce64d 100644
+--- a/src/riscv_machine.cpp
++++ b/src/riscv_machine.cpp
+@@ -88,21 +88,38 @@ enum {
+ enum {
+     SIFIVE_UART_IE_TXWM = 1, /* Transmit watermark interrupt enable */
+     SIFIVE_UART_IE_RXWM = 2  /* Receive watermark interrupt enable */
+ };
+ 
+ enum {
+     SIFIVE_UART_IP_TXWM = 1, /* Transmit watermark interrupt pending */
+     SIFIVE_UART_IP_RXWM = 2  /* Receive watermark interrupt pending */
+ };
+ 
+-static uint64_t rtc_get_time(RISCVMachine *m) { return m->cpu_state[0]->mcycle / RTC_FREQ_DIV; }
++static uint64_t rtc_get_time(RISCVMachine *m) {
++    if (m->mtimesel == 3)
++        return m->mtime_stopped;
++    return m->rtc_ticks / RTC_FREQ_DIV + m->mtime_offset;
++}
++
++static void rtc_set_time(RISCVMachine *m, uint64_t mtime) {
++    m->mtime_stopped = mtime;
++    m->mtime_offset  = mtime - m->rtc_ticks / RTC_FREQ_DIV;
++}
++
++/* MTIP is the level mtime >= mtimecmp, as in BlackParrot's CLINT */
++static void clint_update_mtip(RISCVMachine *m, int hartid) {
++    if (rtc_get_time(m) >= m->cpu_state[hartid]->timecmp)
++        riscv_cpu_set_mip(m->cpu_state[hartid], MIP_MTIP);
++    else
++        riscv_cpu_reset_mip(m->cpu_state[hartid], MIP_MTIP);
++}
+ 
+ void dromajo_default_error_log(int hartid, const char *fmt, ...) {
+     va_list args;
+ 
+     va_start(args, fmt);
+     vfprintf(dromajo_stderr, fmt, args);
+     va_end(args);
+ }
+ 
+ void dromajo_default_debug_log(int hartid, const char *fmt, ...) {
+@@ -189,20 +206,21 @@ static void uart_write(void *opaque, uint32_t offset, uint32_t val, int size_log
+     vm_error("%s: bad write: addr=0x%x v=0x%x\n", __func__, (int)offset, (int)val);
+ }
+ 
+ /* CLINT registers
+  * 0000 msip hart 0
+  * 0004 msip hart 1
+  * 4000 mtimecmp hart 0 lo
+  * 4004 mtimecmp hart 0 hi
+  * 4008 mtimecmp hart 1 lo
+  * 400c mtimecmp hart 1 hi
++ * 8000 mtimesel: 3 stops mtime, any other value runs it (BlackParrot)
+  * bff8 mtime
+  * c000 meip hart 0
+  * c008 seip hart 0
+  * d000 debug hart 0
+  * d008 debug hart 1
+  *
+  * An access reads or writes only the bytes it covers, at any offset: a write
+  * leaves the register's other bytes alone. msip, meip and seip are bit 0, so
+  * only a write of byte 0 changes them.
+  */
+@@ -225,22 +243,23 @@ static uint32_t clint_read(void *opaque, uint32_t offset, int size_log2) {
+     if (0 <= offset && offset < 0x4000) {
+         int hartid = offset >> 2;
+         if (m->ncpus <= hartid) {
+             vm_error("%s: MSIP access for hartid:%d which is beyond ncpus\n", __func__, hartid);
+             val = 0;
+         } else {
+             uint32_t msip = (riscv_cpu_get_mip(m->cpu_state[hartid]) & MIP_MSIP) != 0;
+             val           = msip >> ((offset & 3) * 8);
+         }
+     } else if (0xbff8 <= offset && offset < 0xc000) {
+-        uint64_t mtime = m->cpu_state[0]->mcycle / RTC_FREQ_DIV;  // WARNING: mcycle may need to move to RISCVMachine
+-        val            = mtime >> ((offset & 7) * 8);
++        val = rtc_get_time(m) >> ((offset & 7) * 8);
++    } else if (0x8000 <= offset && offset < 0x9000) {
++        val = (offset & 7) == 0 ? m->mtimesel : 0;
+     } else if (0x4000 <= offset && offset < 0xbff8) {
+         int hartid = (offset - 0x4000) >> 3;
+         if (m->ncpus <= hartid) {
+             vm_error("%s: MSIP access for hartid:%d which is beyond ncpus\n", __func__, hartid);
+             val = 0;
+         } else {
+             val = m->cpu_state[hartid]->timecmp >> ((offset & 7) * 8);
+         }
+     } else if (0xc000 <= offset && offset < 0xd000) {
+         int irq_num = ((offset - 0xc000) >> 3) & 0x1;  // 0 M-mode or 1 S-mode
+@@ -280,39 +299,45 @@ static void clint_write(void *opaque, uint32_t offset, uint32_t val, int size_lo
+     if (0 <= offset && offset < 0x4000) {
+         int hartid = offset >> 2;
+         if (m->ncpus <= hartid) {
+             vm_error("%s: MSIP access for hartid:%d which is beyond ncpus\n", __func__, hartid);
+         } else if ((offset & 3) == 0) {
+             if (val & 1)
+                 riscv_cpu_set_mip(m->cpu_state[hartid], MIP_MSIP);
+             else
+                 riscv_cpu_reset_mip(m->cpu_state[hartid], MIP_MSIP);
+         }
+-    } else if (offset == 0xbff8) {
+-        uint64_t mtime          = m->cpu_state[0]->mcycle / RTC_FREQ_DIV;  // WARNING: move mcycle to RISCVMachine
+-        mtime                   = (mtime & 0xFFFFFFFF00000000L) + val;
+-        m->cpu_state[0]->mcycle = mtime * RTC_FREQ_DIV;
+-    } else if (offset == 0xbffc) {
+-        uint64_t mtime          = m->cpu_state[0]->mcycle / RTC_FREQ_DIV;
+-        mtime                   = (mtime & 0x00000000FFFFFFFFL) + ((uint64_t)val << 32);
+-        m->cpu_state[0]->mcycle = mtime * RTC_FREQ_DIV;
++    } else if (0xbff8 <= offset && offset < 0xc000) {
++        // mtime is its own register: a write changes only the bytes it covers
++        int      shift = (offset & 7) * 8;
++        uint64_t mask  = ((1ull << (8 << size_log2)) - 1) << shift;
++        rtc_set_time(m, (rtc_get_time(m) & ~mask) | (((uint64_t)val << shift) & mask));
++        for (int hartid = 0; hartid < m->ncpus; ++hartid)
++            clint_update_mtip(m, hartid);
++    } else if (0x8000 <= offset && offset < 0x9000) {
++        // mtimesel is bits 1:0; only a write of byte 0 changes it
++        if ((offset & 7) == 0) {
++            uint64_t mtime = rtc_get_time(m);
++            m->mtimesel    = val & 3;
++            rtc_set_time(m, mtime);
++        }
+     } else if (0x4000 <= offset && offset < 0xbff8) {
+         int hartid = (offset - 0x4000) >> 3;
+         if (m->ncpus <= hartid) {
+             vm_error("%s: MSIP access for hartid:%d which is beyond ncpus\n", __func__, hartid);
+         } else {
+             // size_log2 is at most 2: a 64-bit store arrives as two 32-bit writes
+             int      shift                = (offset & 7) * 8;
+             uint64_t mask                 = ((1ull << (8 << size_log2)) - 1) << shift;
+             uint64_t timecmp              = m->cpu_state[hartid]->timecmp;
+             m->cpu_state[hartid]->timecmp = (timecmp & ~mask) | (((uint64_t)val << shift) & mask);
+-            riscv_cpu_reset_mip(m->cpu_state[hartid], MIP_MTIP);
++            clint_update_mtip(m, hartid);
+         }
+     } else if (0xc000 <= offset && offset < 0xd000) {
+         // only a write of byte 0 changes meip/seip (this also ignores the
+         // high half of a 64-bit store)
+         if (offset & 0x7) { return; }
+         int irq_num = (((offset - 0xc000) >> 3) & 0x1); // 0 M-mode  or 1 S-mode
+         int state = val & 1;
+         printf("PLIC SET IRQ: %x %x\n", offset, val);
+         plic_set_irq(m, irq_num, state);
+     } else if (0xd000 <= offset && offset < 0xe000) {
+@@ -1746,32 +1771,30 @@ void virt_machine_deserialize(RISCVMachine *m, const char *dump_name) {
+         else if (pr->is_ram && pr->addr == m->ram_base_addr) {
+             char *main_name = (char *)alloca(strlen(dump_name) + 64);
+             sprintf(main_name, "%s.mainram", dump_name);
+             deserialize_memory(pr->phys_mem, pr->size, main_name);
+         }
+     }
+ }
+ 
+ int virt_machine_get_sleep_duration(RISCVMachine *m, int hartid, int ms_delay) {
+     RISCVCPUState *s = m->cpu_state[hartid];
+-    int64_t        ms_delay1;
+ 
+     /* wait for an event: the only asynchronous event is the RTC timer */
+     if (!(riscv_cpu_get_mip(s) & MIP_MTIP) && rtc_get_time(m) > 0) {
+-        ms_delay1 = s->timecmp - rtc_get_time(m);
+-        if (ms_delay1 <= 0) {
++        if (rtc_get_time(m) >= s->timecmp) {
+             riscv_cpu_set_mip(s, MIP_MTIP);
+             ms_delay = 0;
+         } else {
+             /* convert delay to ms */
+-            ms_delay1 = ms_delay1 / (RTC_FREQ / 1000);
+-            if (ms_delay1 < ms_delay)
++            uint64_t ms_delay1 = (s->timecmp - rtc_get_time(m)) / (RTC_FREQ / 1000);
++            if (ms_delay1 < (uint64_t)ms_delay)
+                 ms_delay = ms_delay1;
+         }
+     }
+ 
+     if (!riscv_cpu_get_power_down(s))
+         ms_delay = 0;
+ 
+     return ms_delay;
+ }
+ 
