@@ -1,0 +1,149 @@
+From: BlackParrot SDK
+Subject: [PATCH] Let mtime advance between ticks
+
+Spike added time to mtime only at the end of each run of 5000 instructions
+per hart, 50 ticks at once. A program that wrote mtime and read it back a
+few dozen instructions later saw it unchanged, as in bp-tests'
+clint_32b_access, which expects BlackParrot's mtime to have moved.
+
+mtime now also counts the instructions hart 0 has executed since the last
+tick, at the rate the tick uses (100 instructions per tick): reads return
+it, a write sets it as it stands, and MTIP and the time CSR follow it when
+the CLINT is accessed. At the end of the run, the tick brings mtime to the
+same value, so it never goes back. With real-time ticks nothing changes.
+
+---
+diff --git a/riscv/clint.cc b/riscv/clint.cc
+index d517b5e8..bce2b174 100644
+--- a/riscv/clint.cc
++++ b/riscv/clint.cc
+@@ -44,6 +44,15 @@ clint_t::clint_t(const simif_t* sim, uint64_t freq_hz, bool real_time)
+ #define DEBUG_BASE 0xd000
+ #define DEBUG_END  0xe000
+ 
++// What tick() hasn't yet added to mtime for the instructions that hart 0 has
++//   executed since it last ran, at the rate tick() adds time. Reads see mtime
++//   move between ticks, as BlackParrot's does.
++static reg_t mtime_lag(const simif_t* sim, bool real_time)
++{
++  const sim_t* s = dynamic_cast<const sim_t*>(sim);
++  return real_time || !s ? 0 : s->insns_since_tick() / sim_t::INSNS_PER_RTC_TICK;
++}
++
+ bool clint_t::load(reg_t addr, size_t len, uint8_t* bytes)
+ {
+   if (len > 8)
+@@ -67,7 +76,7 @@ bool clint_t::load(reg_t addr, size_t len, uint8_t* bytes)
+     const mtime_t res = sim->get_harts().count(hart_id) ? mtimecmp[hart_id] : 0;
+     read_little_endian_reg(res, addr, len, bytes);
+   } else if (addr >= MTIME_BASE && addr < MTIME_BASE + sizeof(mtime_t)) {
+-    read_little_endian_reg(mtime, addr, len, bytes);
++    read_little_endian_reg(mtime + mtime_lag(sim, real_time), addr, len, bytes);
+   } else if (addr >= MEIP_BASE && addr < SEIP_BASE + sizeof(meip_t)) {
+     // The external interrupt line in bit 0, as BlackParrot returns it. The
+     //   lines go to every hart, so hart 0 has them.
+@@ -113,7 +122,11 @@ bool clint_t::store(reg_t addr, size_t len, const uint8_t* bytes)
+     if (sim->get_harts().count(hart_id))
+       write_little_endian_reg(&mtimecmp[hart_id], addr, len, bytes);
+   } else if (addr >= MTIME_BASE && addr < MTIME_BASE + sizeof(mtime_t)) {
+-    write_little_endian_reg(&mtime, addr, len, bytes);
++    // Write the bytes into mtime as it stands
++    const reg_t lag = mtime_lag(sim, real_time);
++    mtime_t now = mtime + lag;
++    write_little_endian_reg(&now, addr, len, bytes);
++    mtime = now - lag;
+   } else if (addr == MEIP_BASE) {
+       meip_t meip = 0;
+       write_little_endian_reg(&meip, addr, len, bytes);
+@@ -157,9 +170,10 @@ void clint_t::tick(reg_t rtc_ticks)
+     mtime += rtc_ticks;
+   }
+ 
++  const mtime_t now = mtime + mtime_lag(sim, real_time);
+   for (const auto& [hart_id, hart] : sim->get_harts()) {
+-    hart->state.time->sync(mtime);
+-    hart->state.mip->backdoor_write_with_mask(MIP_MTIP, mtime >= mtimecmp[hart_id] ? MIP_MTIP : 0);
++    hart->state.time->sync(now);
++    hart->state.mip->backdoor_write_with_mask(MIP_MTIP, now >= mtimecmp[hart_id] ? MIP_MTIP : 0);
+   }
+ }
+ 
+diff --git a/riscv/execute.cc b/riscv/execute.cc
+index 32b082b5..3be7fdb5 100644
+--- a/riscv/execute.cc
++++ b/riscv/execute.cc
+@@ -241,6 +241,7 @@ void processor_t::step(size_t n)
+     }
+ 
+     size_t instret = 0;
++    run_instret = &instret;
+     reg_t pc = state.pc;
+     state.prv_changed = false;
+     state.v_changed = false;
+@@ -386,5 +387,8 @@ serialize:
+     state.mcycle->bump((state.mcountinhibit->read() & MCOUNTINHIBIT_CY) ? 0 : instret);
+ 
+     n -= instret;
++    step_done += instret;
+   }
++  step_done = 0;
++  run_instret = nullptr;
+ }
+diff --git a/riscv/processor.h b/riscv/processor.h
+index 478c016f..0a67d04e 100644
+--- a/riscv/processor.h
++++ b/riscv/processor.h
+@@ -240,6 +240,8 @@ public:
+   bool get_log_commits_enabled() const { return log_commits_enabled; }
+   void reset();
+   void step(size_t n); // run for n cycles
++  // The instructions executed so far in the step() that is running, 0 outside one
++  size_t step_progress() const { return step_done + (run_instret ? *run_instret : 0); }
+   void put_csr(int which, reg_t val);
+   uint32_t get_id() const { return id; }
+   reg_t get_csr(int which, insn_t insn, bool write, bool peek = 0);
+@@ -381,6 +383,8 @@ private:
+   std::ostream sout_; // needed for socket command interface -s, also used for -d and -l, but not for --log
+   bool halt_on_reset;
+   bool in_wfi;
++  size_t step_done = 0; // instructions of earlier runs in this step()
++  const size_t* run_instret = nullptr; // instructions of the run that is executing
+   bool check_triggers_icount;
+   std::vector<bool> impl_table;
+ 
+diff --git a/riscv/sim.cc b/riscv/sim.cc
+index 6be7d250..874986dc 100644
+--- a/riscv/sim.cc
++++ b/riscv/sim.cc
+@@ -303,6 +303,16 @@ int sim_t::run()
+   return htif_t::run();
+ }
+ 
++size_t sim_t::insns_since_tick() const
++{
++  if (procs.empty())
++    return 0;
++  // Once hart 0 is done, the others run until the devices tick
++  if (current_proc != 0)
++    return INTERLEAVE;
++  return current_step + procs[0]->step_progress();
++}
++
+ void sim_t::step(size_t n)
+ {
+   for (size_t i = 0, steps = 0; i < n; i += steps)
+diff --git a/riscv/sim.h b/riscv/sim.h
+index e6cb4265..f9d32594 100644
+--- a/riscv/sim.h
++++ b/riscv/sim.h
+@@ -65,6 +65,10 @@ public:
+   // Callback for processors to let the simulation know they were reset.
+   virtual void proc_reset(unsigned id) override;
+ 
++  // The instructions hart 0 has executed since the devices last ticked; tick()
++  //   adds INTERLEAVE / INSNS_PER_RTC_TICK to mtime for INTERLEAVE of them
++  size_t insns_since_tick() const;
++
+   static const size_t INTERLEAVE = 5000;
+   static const size_t INSNS_PER_RTC_TICK = 100; // 10 MHz clock for 1 BIPS core
+   static const size_t CPU_HZ = 1000000000; // 1GHz CPU
