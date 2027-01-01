@@ -1,0 +1,12 @@
+# Copyright (c) 2024 University of Washington
+# SPDX-License-Identifier: Apache-2.0
+
+# BlackParrot's SoC, board and console driver, out of tree
+name: blackparrot
+build:
+  cmake: .
+  kconfig: Kconfig
+  settings:
+    board_root: .
+    soc_root: .
+    dts_root: .
