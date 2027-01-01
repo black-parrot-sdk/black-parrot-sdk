@@ -3,7 +3,7 @@ This directory builds a RISC-V Linux binary for BlackParrot.
 We use Buildroot to generate a BusyBox root filesystem and we use OpenSBI as the machine-mode firmware.
 Both are upstream sources (submodules `buildroot` and `opensbi`), patched by [patches/linux](../patches/linux); everything else BlackParrot needs is here.
 
-`make build.linux` in the SDK's top directory builds Linux for 1, 2 and 4 cores into `riscv/linux/`.
+`make build.linux` in the SDK's top directory builds Linux for 1, 2, 4 and 32 cores into `riscv/linux/`.
 The following commands are run within this directory. They need an x86-64 Linux host and the SDK's Linux toolchain (`make build.gnulinux` in the top directory), and check out the sources the first time.
 The SDK's toolchain builds OpenSBI. Buildroot builds the kernel and root file system with a GCC 13 toolchain from Bootlin, which it downloads: it doesn't support the SDK's newer GCC, and Bootlin has none for other hosts.
 Build files go to `work/`, or to `$BP_WORK_DIR/linux` if `BP_WORK_DIR` is set.
