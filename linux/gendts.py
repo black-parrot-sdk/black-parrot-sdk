@@ -39,7 +39,7 @@ class DTS:
         CPU{0}: cpu@{0} {{
             clocks = <&clk0>;
             device_type = "cpu";
-            reg = <{0}>;
+            reg = <0x{0}>;
             status = "okay";
             compatible = "riscv";
             riscv,isa = "rv64imafdc";
