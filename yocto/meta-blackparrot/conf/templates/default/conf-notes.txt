@@ -1,0 +1,2 @@
+Build Linux for BlackParrot with 'bitbake opensbi' (the image, with the kernel
+and root file system in it) or 'make' in the SDK's yocto directory.

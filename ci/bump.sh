@@ -18,7 +18,11 @@ tags=$2
 top=$(git rev-parse --show-toplevel)
 cd "$top"
 
-git submodule -q update --init -- "$sub"
+# The large upstream submodules are normally shallow; this needs their history
+git submodule -q update --init --no-recommend-shallow -- "$sub"
+if [ "$(git -C "$sub" rev-parse --is-shallow-repository)" = true ]; then
+  git -C "$sub" fetch -q --unshallow --tags origin
+fi
 if ! git -C "$sub" diff --quiet HEAD; then
   echo "$sub: has local changes (a build patches some submodules in place); run make reset.<component> first"
   exit 1

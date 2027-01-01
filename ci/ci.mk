@@ -62,26 +62,30 @@ SUBMODULES := $(shell git -C $(TOP) config -f .gitmodules --get-regexp '\.path$$
 tags.riscv-gnu-toolchain := ^[0-9]{4}\.[0-9]{2}\.[0-9]{2}$$
 tags.wolfssl             := ^v[0-9]+(\.[0-9]+)+-stable$$
 tags.lwip                := ^STABLE-[0-9]+(_[0-9]+)+_RELEASE$$
+tags.linux/buildroot     := ^[0-9]{4}\.[0-9]{2}(\.[0-9]+)?$$
+tags.linux/opensbi       := ^v[0-9]+(\.[0-9]+)+$$
+tags.zephyr/zephyr       := ^v[0-9]+(\.[0-9]+)+$$
 
-# Submodules CI doesn't build (SPEC needs licensed sources; the rest aren't in
-# CI yet): their bump PRs need a manual check, so they never auto-merge
-UNTESTED := wolfssl lwip spec2000 spec2006 spec2017 zephyr yocto
+# Submodules CI doesn't build (SPEC needs licensed sources, Yocto takes hours;
+# the rest aren't in CI yet): their bump PRs need a manual check, so they never auto-merge
+UNTESTED := wolfssl lwip spec2000 spec2006 spec2017 yocto/bitbake yocto/openembedded-core
 
-.PHONY: versions bump-list $(addprefix bump.,$(SUBMODULES))
+.PHONY: versions bump-list $(foreach s,$(SUBMODULES),bump.$(s) bump-untested.$(s))
 
 versions: ## prints the release tag (or commit and date) each submodule is pinned to
 	@cd $(TOP) && for d in $(SUBMODULES); do \
 		sha=$$(git ls-files -s $$d | cut -d' ' -f2); \
 		v=$$(git -C $$d describe --tags --exact-match $$sha 2>/dev/null || \
 			git -C $$d log -1 --format='%h (%cs)' $$sha 2>/dev/null || echo $$sha); \
-		printf '%-20s %s\n' $$d "$$v"; \
+		printf '%-24s %s\n' $$d "$$v"; \
 	done
 
 # For the Bump workflow: the submodules as a JSON array, and which are untested
 bump-list:
 	@printf '%s\n' $(SUBMODULES) | jq -R . | jq -sc .
 
-bump-untested.%:
+# (static pattern rules: an implicit one doesn't match names with a slash)
+$(addprefix bump-untested.,$(SUBMODULES)): bump-untested.%:
 	@echo $(if $(filter $*,$(UNTESTED)),true,false)
 
 # Stages the new submodule commit (see ci/bump.sh); never moves backwards

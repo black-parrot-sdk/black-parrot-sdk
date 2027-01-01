@@ -224,7 +224,7 @@ jobs:
       fail-fast: false
       matrix:
         # bootrom builds bedrock (its microcode) first
-        prog: [bootrom, bp-demos, bp-tests, riscv-tests, coremark, beebs, riscv-arch, riscv-dv, linux]
+        prog: [bootrom, bp-demos, bp-tests, riscv-tests, coremark, beebs, riscv-arch, riscv-dv, linux, zephyr]
     env:
       IMAGE: ghcr.io/${{ github.repository }}:ubuntu26.04${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && format('-{0}', github.sha) || '' }}
       PROG: ${{ matrix.prog }}
@@ -301,9 +301,9 @@ jobs:
       matrix:
         platform: [ubuntu26.04, rhel10]
         sim: [dromajo, spike]
-        suite: [bp-tests, bp-debug, bp-multicore, bp-demos, linux, riscv-arch, riscv-dv, riscv-tests, beebs, coremark]
+        suite: [bp-tests, bp-debug, bp-multicore, bp-demos, linux, zephyr, riscv-arch, riscv-dv, riscv-tests, beebs, coremark]
         # Which simulator runs each suite: BlackParrot's own tests on Dromajo
-        # (Debug Mode, multicore and Linux on Spike too), the RISC-V suites on
+        # (Debug Mode, multicore, Linux and Zephyr on Spike too), the RISC-V suites on
         # Spike, benchmarks on both
         exclude:
           - {sim: spike, suite: bp-tests}
