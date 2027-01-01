@@ -1,0 +1,128 @@
+From: BlackParrot SDK
+Subject: [PATCH] Support 128 harts
+
+BlackParrot's address map has room for 128 tiles. MAX_CPUS was 32, and
+--ncpus=32 was refused. Each tile's CLINT needs a memory range, so there are
+more of those too.
+
+The parameter ROM gave core dimensions of -1 x -1 for core counts that
+BlackParrot has no configuration for. Now they're a single row.
+---
+diff --git a/include/iomem.h b/include/iomem.h
+index 18ca53e..9097d95 100644
+--- a/include/iomem.h
++++ b/include/iomem.h
+@@ -83,21 +83,21 @@ typedef struct {
+     int       dirty_bits_index; /* 0-1 */
+     /* the following is used for I/O access */
+     void *           opaque;
+     DeviceInitFunc * init_func;
+     DeviceReadFunc * read_func;
+     DeviceWriteFunc *write_func;
+     DeviceTickFunc * tick_func;
+     int              devio_flags;
+ } PhysMemoryRange;
+ 
+-#define PHYS_MEM_RANGE_MAX 64
++#define PHYS_MEM_RANGE_MAX 256
+ 
+ struct PhysMemoryMap {
+     int             n_phys_mem_range;
+     PhysMemoryRange phys_mem_range[PHYS_MEM_RANGE_MAX];
+     PhysMemoryRange *(*register_ram)(PhysMemoryMap *s, uint64_t addr, uint64_t size, int devram_flags);
+     void (*free_ram)(PhysMemoryMap *s, PhysMemoryRange *pr);
+     const uint32_t *(*get_dirty_bits)(PhysMemoryMap *s, PhysMemoryRange *pr);
+     void (*set_ram_addr)(PhysMemoryMap *s, PhysMemoryRange *pr, uint64_t addr, BOOL enabled);
+     void *opaque;
+     void (*flush_tlb_write_range)(void *opaque, uint8_t *ram_addr, size_t ram_size);
+diff --git a/include/riscv_machine.h b/include/riscv_machine.h
+index d4a0185..df7ad1d 100644
+--- a/include/riscv_machine.h
++++ b/include/riscv_machine.h
+@@ -41,21 +41,21 @@
+ #define RISCV_MACHINE_H
+ 
+ #include "machine.h"
+ #include "riscv_cpu.h"
+ #include "virtio.h"
+ 
+ #ifdef LIVECACHE
+ #include "LiveCacheCore.h"
+ #endif
+ 
+-#define MAX_CPUS 32
++#define MAX_CPUS 128 /* the most tiles in BlackParrot's address map */
+ #define MAX_VIOS MAX_ETH_DEVICE + MAX_DRIVE_DEVICE + 3
+ 
+ /* Hooks */
+ typedef struct RISCVMachineHooks {
+     /* Returns -1 if invalid CSR, 0 if OK. */
+     int (*csr_read)(RISCVCPUState *s, uint32_t funct3, uint32_t csr, uint64_t *pval);
+     int (*csr_write)(RISCVCPUState *s, uint32_t funct3, uint32_t csr, uint64_t val);
+ } RISCVMachineHooks;
+ 
+ struct RISCVMachine {
+diff --git a/src/dromajo_main.cpp b/src/dromajo_main.cpp
+index a4d7096..c1cb12d 100644
+--- a/src/dromajo_main.cpp
++++ b/src/dromajo_main.cpp
+@@ -911,21 +911,21 @@ RISCVMachine *virt_machine_main(int argc, char **argv) {
+ #endif
+ 
+     /* override some config parameters */
+     if (memory_addr_override)
+         p->ram_base_addr = memory_addr_override;
+     if (memory_size_override)
+         p->ram_size = memory_size_override << 20;
+ 
+     if (ncpus)
+         p->ncpus = ncpus;
+-    if (p->ncpus >= MAX_CPUS)
++    if (p->ncpus > MAX_CPUS)
+         usage(prog, "ncpus limit reached (MAX_CPUS).  Increase MAX_CPUS");
+ 
+     if (p->ncpus == 0)
+         p->ncpus = 1;
+ 
+     // All or nothing right now
+     if (pmp_enable)
+ 	p->pmps = 16;
+     else
+ 	p->pmps = 0;
+diff --git a/src/riscv_machine.cpp b/src/riscv_machine.cpp
+index 60f9aeb..7b587c4 100644
+--- a/src/riscv_machine.cpp
++++ b/src/riscv_machine.cpp
+@@ -552,30 +552,32 @@ static uint32_t param_rom_read(void *opaque, uint32_t offset, int size_log2) {
+   RISCVMachine *m = (RISCVMachine *)opaque;
+   if (offset == PARAM_CC_X_DIM) {
+     if (m->ncpus == 1) return 1;
+     if (m->ncpus == 2) return 2;
+     if (m->ncpus == 3) return 3;
+     if (m->ncpus == 4) return 2;
+     if (m->ncpus == 6) return 3;
+     if (m->ncpus == 8) return 4;
+     if (m->ncpus == 12) return 4;
+     if (m->ncpus == 16) return 4;
++    return m->ncpus;  // BlackParrot has no such configuration: a single row
+   }
+   else if (offset == PARAM_CC_Y_DIM) {
+     if (m->ncpus == 1) return 1;
+     if (m->ncpus == 2) return 1;
+     if (m->ncpus == 3) return 1;
+     if (m->ncpus == 4) return 2;
+     if (m->ncpus == 6) return 2;
+     if (m->ncpus == 8) return 2;
+     if (m->ncpus == 12) return 3;
+     if (m->ncpus == 16) return 4;
++    return 1;
+   }
+   else if (offset > PARAM_ROM_SIZE) {
+     vm_error("param_rom_read to address beyond ROM: PARAM_ROM_BASE_ADDR+0x%x\n", offset);
+   }
+   else {
+     vm_error("param_rom_read to unimplemented address PARAM_ROM_BASE_ADDR+0x%x\n", offset);
+   }
+   return -1;
+ }
+ 
