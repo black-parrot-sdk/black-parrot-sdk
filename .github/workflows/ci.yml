@@ -223,7 +223,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # bootrom builds bedrock (its microcode) first
+        # bootrom builds bedrock (its microcode) first, and uses libperch's
+        # bp_aviary.h from the tools
         prog: [bootrom, bp-demos, bp-tests, riscv-tests, coremark, beebs, riscv-arch, riscv-dv, linux, zephyr]
     env:
       IMAGE: ghcr.io/${{ github.repository }}:ubuntu26.04${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && format('-{0}', github.sha) || '' }}
