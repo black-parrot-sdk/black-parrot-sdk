@@ -303,11 +303,9 @@ jobs:
         platform: [ubuntu26.04, rhel10]
         sim: [dromajo, spike]
         suite: [bp-tests, bp-tests-pmp, bp-tests-no-b, bp-debug, bp-multicore, bp-demos, linux, zephyr, riscv-arch, riscv-dv, riscv-tests, beebs, coremark]
-        # Which simulator runs each suite: BlackParrot's own tests on Dromajo
-        # (Debug Mode, multicore, Linux, Zephyr and the non-default configurations
-        # on Spike too), the RISC-V suites on Spike, benchmarks on both
+        # Which simulator runs each suite: BlackParrot's demos on Dromajo, the
+        # RISC-V suites on Spike, everything else on both
         exclude:
-          - {sim: spike, suite: bp-tests}
           - {sim: spike, suite: bp-demos}
           - {sim: dromajo, suite: riscv-arch}
           - {sim: dromajo, suite: riscv-dv}
