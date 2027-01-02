@@ -1,0 +1,45 @@
+From: BlackParrot SDK
+Subject: [PATCH] Model BlackParrot's parameter ROM in the configuration block
+
+BlackParrot has the parameter ROM in each tile's configuration block, at
+0x1000 (black-parrot#1468), and libperch reads tile 0's, at 0x201000.
+Dromajo now answers those addresses from the same table as the host's ROM
+at 0x120000, with CC_X_DIM and CC_Y_DIM from the core count, and
+cosimulation takes their loads from the DUT, as for the host's ROM. As with
+the other configuration registers, only tile 0's is modeled.
+
+diff --git a/include/riscv_machine.h b/include/riscv_machine.h
+index 3321a90..77a362c 100644
+--- a/include/riscv_machine.h
++++ b/include/riscv_machine.h
+@@ -183,6 +183,7 @@ struct RISCVMachine {
+ #define CFG_REG_DCACHE_MODE 0x0408
+ #define CFG_REG_CCE_ID      0x0600
+ #define CFG_REG_CCE_MODE    0x0608
++#define CFG_PARAM_ROM       0x1000  // the parameter ROM, as at PARAM_ROM_BASE_ADDR
+ 
+ // BlackParrot's unicore address widths; paddr[39:33] (hio) selects the domain
+ #define BP_VADDR_WIDTH 39
+diff --git a/src/riscv_machine.cpp b/src/riscv_machine.cpp
+index e0af867..2e6eceb 100644
+--- a/src/riscv_machine.cpp
++++ b/src/riscv_machine.cpp
+@@ -1669,6 +1669,18 @@ RISCVMachine *virt_machine_init(const VirtMachineParams *p) {
+                         DefaultTickFunc,
+                         DEVIO_SIZE32 | DEVIO_SIZE16 | DEVIO_SIZE8 | DEVIO_DUT_LOADS);
+ 
++    // The same ROM in tile 0's configuration block. Registered after the block,
++    // so it takes these addresses
++    cpu_register_device(s->mem_map,
++                        CFG_BASE_ADDR + CFG_PARAM_ROM,
++                        PARAM_ROM_SIZE,
++                        s,
++                        DefaultInitFunc,
++                        param_rom_table_read,
++                        DefaultWriteFunc,
++                        DefaultTickFunc,
++                        DEVIO_SIZE32 | DEVIO_SIZE16 | DEVIO_SIZE8 | DEVIO_DUT_LOADS);
++
+     for (int j = 1; j < 32; j++) {
+         irq_init(&s->plic_irq[j], plic_set_irq, s, j);
+     }

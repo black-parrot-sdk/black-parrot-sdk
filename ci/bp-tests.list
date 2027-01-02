@@ -106,5 +106,9 @@ bp-tests/counter_width_64b
 bp-tests/clint_32b_access
 bp-tests/domain_fault
 bp-tests/instr_coherence
+# BlackParrot's parameter ROM (Dromajo patch 0032)
+bp-tests/aviary_rom
+# Its checks couldn't pass before bp-tests 7d8c0d2
+bp-tests/fp_signed_zero
 # Its uncached store needs BlackParrot's uncached DRAM alias, which Spike doesn't map
 bp-tests/mc_uncached_store_deadlock 4

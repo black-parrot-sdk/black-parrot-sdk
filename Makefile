@@ -142,8 +142,8 @@ subs.yocto  := yocto/bitbake yocto/openembedded-core linux/opensbi
 uses.yocto  := linux/gendts.py
 subs = $(or $(subs.$(1)),$(dir.$(1)))
 
-# components built first
-deps.bootrom := bedrock
+# components built first (bootrom: bedrock's microcode, libperch's bp_aviary.h)
+deps.bootrom := bedrock libperch
 
 # nested submodules not checked out (riscv-gnu-toolchain checks out the ones
 # a build needs itself)
